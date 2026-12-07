@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity;
 
 namespace SingularityGitWidget {
@@ -19,7 +19,7 @@ namespace SingularityGitWidget {
         }
         private WidgetSize[] _sizes;
 
-        public Gtk.Widget create_instance(string instance_id, WidgetSize size, Variant? config) {
+        public Sit.Widget create_instance(string instance_id, WidgetSize size, Variant? config) {
             string path = config != null && config.is_of_type(VariantType.STRING) ? config.get_string() : "";
             var instance = new RepoStatusInstance(path);
             instance.configure_requested.connect(() => configure_instance(instance_id));
@@ -64,7 +64,7 @@ namespace SingularityGitWidget {
             var pick = new Button.with_label(_("Choose…"));
             pick.valign = Align.CENTER;
             pick.clicked.connect(() => {
-                var chooser = new Gtk.FileDialog();
+                var chooser = new Sit.FileDialog();
                 chooser.title = _("Choose a Repository");
                 chooser.select_folder.begin(dialog, null, (obj, res) => {
                     try {

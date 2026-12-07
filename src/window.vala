@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using GLib;
 using Singularity.Git;
 using Gee;
@@ -348,7 +348,7 @@ namespace Singularity.Apps.Git {
         }
 
         private static void remember_recent(string path) {
-            Gtk.RecentManager.get_default().add_full(File.new_for_path(path).get_uri(), Gtk.RecentData() {
+            Sit.RecentManager.get_default().add_full(File.new_for_path(path).get_uri(), Sit.RecentData() {
                 display_name = Path.get_basename(path),
                 mime_type = "inode/directory",
                 app_name = "singularity-git",
@@ -774,18 +774,18 @@ namespace Singularity.Apps.Git {
         // freed when on_open_repo() returns, BEFORE the portal delivers the
         // response - so the dialog opens, you pick a folder, and nothing
         // happens ("rimane muto").
-        private Gtk.FileChooserNative? _open_dialog = null;
+        private Sit.FileChooserNative? _open_dialog = null;
 
         public void choose_repository() {
             on_open_repo();
         }
 
         private void on_open_repo() {
-            _open_dialog = new Gtk.FileChooserNative(
-                "Open Repository", this, Gtk.FileChooserAction.SELECT_FOLDER,
+            _open_dialog = new Sit.FileChooserNative(
+                "Open Repository", this, Sit.FileChooserAction.SELECT_FOLDER,
                 "Open", "Cancel");
             _open_dialog.response.connect((id) => {
-                if (id == Gtk.ResponseType.ACCEPT) {
+                if (id == Sit.ResponseType.ACCEPT) {
                     var f = _open_dialog.get_file();
                     if (f != null) {
                         // get_path() can be null for portal-returned folders -
@@ -822,7 +822,7 @@ namespace Singularity.Apps.Git {
         private void on_new_branch() {
             if (current == null) return;
             // Use the shared Singularity dialog (same as Files' New Folder /
-            // Properties), not a bare Gtk.Window.
+            // Properties), not a bare Sit.Window.
             var dialog = new Singularity.Widgets.AppDialog(app, false);
             dialog.title = _("New Branch");
             dialog.transient_for = this;
@@ -919,7 +919,7 @@ namespace Singularity.Apps.Git {
         // Visible, dismissable error (used for repo-open failures etc.).
         private void show_error(string title, string detail) {
             warning("git: %s - %s", title, detail);
-            var dlg = new ConfirmDialog.message ((Gtk.Application) application, title, "dialog-error-symbolic", detail, _("Close"));
+            var dlg = new ConfirmDialog.message ((Sit.Application) application, title, "dialog-error-symbolic", detail, _("Close"));
             dlg.transient_for = this;
             dlg.present();
         }

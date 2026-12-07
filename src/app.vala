@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using GLib;
 using Singularity.Git;
 using Singularity;
@@ -17,12 +17,12 @@ namespace Singularity.Apps.Git {
 
         protected override void startup() {
             base.startup();
-            var prov = new Gtk.CssProvider();
+            var prov = new Sit.CssProvider();
             prov.load_from_string(STYLE);
             var disp = Gdk.Display.get_default();
             if (disp != null)
-                Gtk.StyleContext.add_provider_for_display(
-                    disp, prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
+                Sit.StyleContext.add_provider_for_display(
+                    disp, prov, Sit.STYLE_PROVIDER_PRIORITY_APPLICATION);
             setup_menu();
             GitIntents.install(this);
         }
@@ -184,18 +184,18 @@ namespace Singularity.Apps.Git {
         public async void restore_model(Variant model) throws Error {
         }
 
-        public string window_kind(Gtk.Window w) {
+        public string window_kind(Sit.Window w) {
             if (w is GitWindow) return "git";
             if (w is DiffWindow) return "diff";
             return "";
         }
 
-        public Variant save_window(Gtk.Window w) {
+        public Variant save_window(Sit.Window w) {
             if (w is DiffWindow) return ((DiffWindow) w).save_migration();
             return ((GitWindow) w).save_migration();
         }
 
-        public async Gtk.Window? rebuild_window(string kind, Variant data) throws Error {
+        public async Sit.Window? rebuild_window(string kind, Variant data) throws Error {
             if (kind == "diff") {
                 string? top = Singularity.Migration.local_file(data.get_child_value(0).get_string()).get_path();
                 if (top == null || !FileUtils.test(Path.build_filename(top, ".git"), FileTest.EXISTS)) return null;
