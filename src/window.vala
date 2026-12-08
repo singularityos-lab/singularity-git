@@ -79,7 +79,7 @@ namespace Singularity.Apps.Git {
             var wp = new Singularity.Widgets.WelcomePage();
             wp.app_icon_name = "dev.sinty.git";
             wp.title = _("Git");
-            wp.subtitle = _("Branches, commits, diffs and conflicts - across multiple repositories.");
+            wp.subtitle = _("Branches, commits, diffs and conflicts across repositories.");
             wp.add_action(
                 "folder-open",
                 "Open Repository",
