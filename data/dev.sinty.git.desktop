@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=Git
-Comment=Visual Git client - branches, commits, diffs, conflicts
+Comment=Branches, commits, diffs and conflicts
 Exec=singularity-git %f
 Icon=dev.sinty.git
 Terminal=false
