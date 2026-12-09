@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using GLib;
 using Singularity.Git;
 using Gee;
@@ -39,7 +39,7 @@ namespace Singularity.Apps.Git {
         private Button unstage_btn;
         private Button restore_btn;
 
-        public DiffWindow(Gtk.Application app, GitRepo repo, string? commit,
+        public DiffWindow(Sit.Application app, GitRepo repo, string? commit,
                           string title, Gee.ArrayList<DiffFileRef> files) {
             Object(application: app);
             this.repo = repo;
@@ -91,7 +91,7 @@ namespace Singularity.Apps.Git {
             populate();
         }
 
-        public static DiffWindow from_migration(Gtk.Application app, GitRepo repo, Variant data) {
+        public static DiffWindow from_migration(Sit.Application app, GitRepo repo, Variant data) {
             var files = new Gee.ArrayList<DiffFileRef>();
             var it = data.get_child_value(3).iterator();
             string path, kind;
