@@ -329,7 +329,7 @@ namespace Singularity.Apps.Git {
             var d = new VariantDict(data);
             foreach (string p in (d.lookup_value("repos", VariantType.STRING_ARRAY) ?? new Variant.strv({})).get_strv()) {
                 string? path = Singularity.Migration.local_file(p).get_path();
-                if (path != null && find_repo(path) == null && FileUtils.test(Path.build_filename(path, ".git"), FileTest.EXISTS)) add_repo(path);
+                if (path != null && find_repo(path) == null && FileUtils.test(GLib.Path.build_filename(path, ".git"), FileTest.EXISTS)) add_repo(path);
             }
             string commit = (d.lookup_value("commit", VariantType.STRING) ?? new Variant.string("")).get_string();
             if (commit != "") {
@@ -349,7 +349,7 @@ namespace Singularity.Apps.Git {
 
         private static void remember_recent(string path) {
             Sit.RecentManager.get_default().add_full(File.new_for_path(path).get_uri(), Sit.RecentData() {
-                display_name = Path.get_basename(path),
+                display_name = GLib.Path.get_basename(path),
                 mime_type = "inode/directory",
                 app_name = "singularity-git",
                 app_exec = "singularity-git %u"
@@ -362,7 +362,7 @@ namespace Singularity.Apps.Git {
         // and is depth- and count-bounded so a huge tree can't hang the app.
         private void discover_repos(string dir, Gee.ArrayList<string> outp, int depth) {
             if (outp.size >= 200) return;
-            if (FileUtils.test(Path.build_filename(dir, ".git"), FileTest.EXISTS)) {
+            if (FileUtils.test(GLib.Path.build_filename(dir, ".git"), FileTest.EXISTS)) {
                 outp.add(dir);
                 return;
             }
@@ -373,7 +373,7 @@ namespace Singularity.Apps.Git {
                 while ((name = d.read_name()) != null) {
                     if (name.has_prefix(".")) continue;
                     if (name == "node_modules") continue;
-                    string child = Path.build_filename(dir, name);
+                    string child = GLib.Path.build_filename(dir, name);
                     if (FileUtils.test(child, FileTest.IS_DIR)
                         && !FileUtils.test(child, FileTest.IS_SYMLINK)) {
                         discover_repos(child, outp, depth + 1);
@@ -728,7 +728,7 @@ namespace Singularity.Apps.Git {
 
         private void open_in_editor(string path) {
             if (current == null) return;
-            string full = Path.build_filename(current.path, path);
+            string full = GLib.Path.build_filename(current.path, path);
             try {
                 Process.spawn_command_line_async(
                     "/opt/local/bin/singularity-edit " + GLib.Shell.quote(full));
@@ -861,7 +861,7 @@ namespace Singularity.Apps.Git {
 
             var key_ctrl = new EventControllerKey();
             key_ctrl.key_pressed.connect((kv, kc, mstate) => {
-                if (kv == Gdk.Key.Return || kv == Gdk.Key.KP_Enter) { create.clicked(); return true; }
+                if (kv == Sit.Key.Return || kv == Sit.Key.KP_Enter) { create.clicked(); return true; }
                 return false;
             });
             entry.add_controller(key_ctrl);

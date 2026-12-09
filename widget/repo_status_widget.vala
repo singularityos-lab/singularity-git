@@ -102,7 +102,7 @@ namespace SingularityGitWidget {
         private static Singularity.Core.AppSettingOption option(string path) {
             var opt = new Singularity.Core.AppSettingOption();
             opt.id = path;
-            opt.label = Path.get_basename(path);
+            opt.label = GLib.Path.get_basename(path);
             return opt;
         }
 
@@ -113,7 +113,7 @@ namespace SingularityGitWidget {
             foreach (var info in items) {
                 if (info.get_mime_type() != "inode/directory" || !info.has_application("singularity-git")) continue;
                 string? path = File.new_for_uri(info.get_uri()).get_path();
-                if (path == null || !FileUtils.test(Path.build_filename(path, ".git"), FileTest.EXISTS)) continue;
+                if (path == null || !FileUtils.test(GLib.Path.build_filename(path, ".git"), FileTest.EXISTS)) continue;
                 if (!(path in paths)) paths += path;
                 if (paths.length >= 10) break;
             }
@@ -181,7 +181,7 @@ namespace SingularityGitWidget {
                 sync_label.visible = false;
                 return;
             }
-            name_label.label = Path.get_basename(path);
+            name_label.label = GLib.Path.get_basename(path);
             refresh.begin();
             timer = Timeout.add_seconds(30, () => {
                 if (get_mapped()) refresh.begin();
@@ -212,7 +212,7 @@ namespace SingularityGitWidget {
             var uris = new List<string>();
             uris.append(File.new_for_path(path).get_uri());
             try {
-                app.launch_uris(uris, Gdk.Display.get_default().get_app_launch_context());
+                app.launch_uris(uris, Sit.Display.get_default().get_app_launch_context());
             } catch (Error e) {
                 warning("Git widget: %s", e.message);
             }

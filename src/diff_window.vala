@@ -241,7 +241,7 @@ namespace Singularity.Apps.Git {
         }
 
         private void open_in_editor(string path) {
-            string full = Path.build_filename(repo.path, path);
+            string full = GLib.Path.build_filename(repo.path, path);
             try {
                 Process.spawn_command_line_async(
                     "/opt/local/bin/singularity-edit " + GLib.Shell.quote(full));

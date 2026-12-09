@@ -19,7 +19,7 @@ namespace Singularity.Apps.Git {
             base.startup();
             var prov = new Sit.CssProvider();
             prov.load_from_string(STYLE);
-            var disp = Gdk.Display.get_default();
+            var disp = Sit.Display.get_default();
             if (disp != null)
                 Sit.StyleContext.add_provider_for_display(
                     disp, prov, Sit.STYLE_PROVIDER_PRIORITY_APPLICATION);
@@ -198,7 +198,7 @@ namespace Singularity.Apps.Git {
         public async Sit.Window? rebuild_window(string kind, Variant data) throws Error {
             if (kind == "diff") {
                 string? top = Singularity.Migration.local_file(data.get_child_value(0).get_string()).get_path();
-                if (top == null || !FileUtils.test(Path.build_filename(top, ".git"), FileTest.EXISTS)) return null;
+                if (top == null || !FileUtils.test(GLib.Path.build_filename(top, ".git"), FileTest.EXISTS)) return null;
                 GitRepo? repo = window != null ? window.find_repo(top) : null;
                 return DiffWindow.from_migration(this, repo ?? new GitRepo(top), data);
             }
