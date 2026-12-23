@@ -8,7 +8,7 @@ Git frontend for the Singularity Desktop.
 
 ## Requirements
 
-- Foundation SDK 1.7.0
+- Foundation SDK
 - Meson and Ninja
 - SIT and libsingularity
 
