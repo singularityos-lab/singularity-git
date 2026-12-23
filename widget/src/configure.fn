@@ -32,7 +32,7 @@ fn recentRepositories() texts.List {
         if !info.GetApplications().Contains("singularity-git") return
         const folder = sinty.PathFromUri(info.GetUri())
         if folder == "" || !sinty.FileExists(path.Join(folder, ".git")) || folders.Contains(folder) return
-        folders.Append(folder)
+        folders.Append($folder)
     })
     folders
 }
@@ -81,18 +81,18 @@ fn configureInstance(instance String) void {
         const selection = sinty.NewDetailedSelectionRow(tr("Show"), options, first)
         const picked = text.Copy(key)
         selection.OnSelected(fn(folder String) void capture($picked) { choose(picked, folder) })
-        group.AddRow(selection.Row)
+        group.AddRow(selection.Row())
         row = .Some(selection)
     }
     choose(key, first)
     group.AddRow(newFolderRow(dialog, key, row).Row)
-    box.Append(group)
+    box.Append(group.Root)
     box.Append(newButtons(dialog, key, instance))
     dialog.ContentBox().Append(box)
     discard dialog.Window.OnDestroy(fn() void capture($key) {
         choices.Edit(fn(&all col.Map<String>) void capture(key) { discard all.Remove(key) })
     })
-    dialog.Present()
+    dialog.Window.Present()
 }
 
 fn newFolderRow(dialog sinty.ShellDialog, key String, row Option<sinty.SelectionRow>) sinty.ActionRow {
@@ -115,7 +115,7 @@ fn newFolderRow(dialog sinty.ShellDialog, key String, row Option<sinty.Selection
             choose(target, folder)
             other.SetSubtitle(folder)
             match row {
-                Some(selection): { selection.Row.SetSensitive(false) }
+                Some(selection): { selection.Row().SetSensitive(false) }
                 None: {}
             }
         })
@@ -137,7 +137,8 @@ fn newButtons(dialog sinty.ShellDialog, key String, instance String) sit.Box {
     const name = text.Copy(instance)
     discard save.OnClicked(fn() void capture(window, $chosen, $name) {
         const folder = chosenFor(chosen)
-        const config = if folder != "" { .Some(sinty.VariantText(folder)) } else { .None }
+        var config Option<sinty.Variant> = .None
+        if folder != "" { config = .Some(sinty.VariantText(folder)) }
         discard sinty.OverviewWidgetRegistryDefault().SaveInstanceConfig(name, config)
         sinty.ShellDialogFrom(window).CloseDialog()
     })

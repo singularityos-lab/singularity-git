@@ -18,8 +18,13 @@ fn sizes() col.Vec<sinty.WidgetSize> {
 
 /// Reads the folder kept for a widget, or nothing.
 fn savedFolder(config Option<sinty.Variant>) String {
-    const saved = config else { return "" }
-    if saved.Is("s") { saved.Text() } else { "" }
+    match config {
+        Some(saved): {
+            if saved.Is("s") return saved.Text()
+        }
+        None: {}
+    }
+    ""
 }
 
 /// Offers the status of a repository to the overview.
@@ -54,7 +59,7 @@ struct RepoStatus {
 /// Reads what "git status --porcelain=v2 --branch" prints.
 fn ParseRepoStatus(output String) RepoStatus {
     var status = RepoStatus { Branch = "" Upstream = "" Ahead = 0 Behind = 0 Changes = 0 }
-    const lines = texts.Split(output, "\n")
+    const lines = texts.Split(output, 10)
     var index = 0
     while index < lines.Len() {
         readStatusLine(lines.At(index), &status)
@@ -75,7 +80,7 @@ fn readStatusLine(line String, &status RepoStatus) void {
         return
     }
     if text.StartsWith(line, "# branch.ab ") {
-        const parts = texts.Split(rest(line, 12), " ")
+        const parts = texts.Split(rest(line, 12), 32)
         if parts.Len() != 2 return
         status.Ahead = countAfterSign(parts.At(0))
         status.Behind = countAfterSign(parts.At(1))
@@ -207,16 +212,16 @@ fn openRepository(folder String) void {
     var uris = col.NewVec<String>()
     uris.Push(gio.LocalFileUri(folder))
     match app.LaunchUris(uris, display.GetAppLaunchContext()) {
-        Ok(_): {}
+        Ok: {}
         Err(problem): { gio.Warning("singularity-git", "Git widget: " + problem.Message) }
     }
 }
 
 fn statusOutput(folder String) Option<String> {
     var command = texts.NewList()
-    for word in ["git", "-C"] { command.Append(word) }
-    command.Append(folder)
-    for word in ["status", "--porcelain=v2", "--branch"] { command.Append(word) }
+    for word in ["git", "-C"] { command.Append(text.Copy(word)) }
+    command.Append(text.Copy(folder))
+    for word in ["status", "--porcelain=v2", "--branch"] { command.Append(text.Copy(word)) }
     const finished = sinty.RunCommand(command, sinty.CommandFlagsCapture()) else { return .None }
     if finished.Succeeded { .Some(text.Copy(finished.Output)) } else { .None }
 }
@@ -248,13 +253,17 @@ fn refresh(card repoView, folder String) void {
 }
 
 fn showStatus(card repoView, output Option<String>) void {
-    const printed = output else {
-        card.branch.SetLabel("")
-        card.changes.SetLabel(tr("Not a Git repository"))
-        card.sync.SetVisible(false)
-        return
+    match output {
+        Some(printed): { showRead(card, ParseRepoStatus(printed)) }
+        None: {
+            card.branch.SetLabel("")
+            card.changes.SetLabel(tr("Not a Git repository"))
+            card.sync.SetVisible(false)
+        }
     }
-    const status = ParseRepoStatus(printed)
+}
+
+fn showRead(card repoView, status RepoStatus) void {
     card.branch.SetLabel(if status.Branch == "(detached)" { tr("Detached HEAD") } else { status.Branch + "" })
     card.changes.SetLabel(if status.Changes == 0 {
         tr("No uncommitted changes")
