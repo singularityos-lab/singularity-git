@@ -357,7 +357,10 @@ struct GitWindow {
             if wasCurrent { state.current = .None }
         })
         match self.repoList.GetRowAtIndex(index) {
-            Some(row): { self.repoList.Remove(row) }
+            Some(row): {
+                self.repoList.Remove(row)
+                sit.ReleaseWidget(row)
+            }
             None: {}
         }
         if wasCurrent { self.showNextRepo() }
@@ -407,7 +410,6 @@ struct GitWindow {
             state.reloading = true
         })
         if busy return
-        const window = self.handle()
         self.refreshBranches()
     }
 
@@ -521,7 +523,7 @@ struct GitWindow {
     }
 
     fn refreshLog(self, $done fn() void) void {
-        self.commitList.RemoveAll()
+        clearList(self.commitList)
         self.change(fn(&state gitWindowState) void { state.commits = texts.NewList() })
         const repo = self.CurrentRepo() else {
             done()
@@ -817,7 +819,7 @@ struct GitWindow {
 
     fn clearViews(self) void {
         clearBox(self.branchesBox)
-        self.commitList.RemoveAll()
+        clearList(self.commitList)
         self.change(fn(&state gitWindowState) void { state.commits = texts.NewList() })
         clearBox(self.fileListBox)
         self.diff.Clear()
@@ -894,6 +896,15 @@ fn clearBox(box sit.Box) void {
     while true {
         const child = box.GetFirstChild() else { break }
         box.Remove(child)
+        sit.ReleaseWidget(child)
+    }
+}
+
+fn clearList(list sit.ListBox) void {
+    while true {
+        const row = list.GetRowAtIndex(0) else { break }
+        list.Remove(row)
+        sit.ReleaseWidget(row)
     }
 }
 

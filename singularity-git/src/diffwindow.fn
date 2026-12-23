@@ -228,7 +228,7 @@ struct DiffWindow {
         const name = text.Copy(kept)
         repo.Status(fn(status sinty.GitStatusReport) void capture(window, $name) {
             const files = workingFiles(status)
-            window.fileList.RemoveAll()
+            clearList(window.fileList)
             window.change(fn(&state diffWindowState) void capture(files) {
                 state.files = copyFileRefs(files)
                 state.selected = .None
