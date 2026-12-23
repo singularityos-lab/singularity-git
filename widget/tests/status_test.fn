@@ -1,0 +1,10 @@
+package gitwidget
+
+test "reads the branch, its upstream and the changes" {
+    const status = ParseRepoStatus(
+        "# branch.oid abc\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +2 -1\n" +
+            "1 .M N... 100644 100644 100644 a b file\n2 R. x\nu UU x\n? new\n! ignored\n"
+    )
+    expect(status.Branch == "main" && status.Upstream == "origin/main")
+    expect(status.Ahead == 2 && status.Behind == 1 && status.Changes == 4)
+}

@@ -1,0 +1,33 @@
+package main
+
+fn gitStyle() String {
+    ".git-repo-row { padding: 6px 10px; border-radius: 8px; }\n" +
+    ".git-repo-row.selected { background-color: alpha(@accent_bg_color, 0.18); }\n" +
+    ".git-branch-row { padding: 4px 10px; border-radius: 8px; }\n" +
+    ".git-branch-row.current { font-weight: 700; }\n" +
+    ".git-branch-row.current label { color: @accent_bg_color; }\n" +
+    ".git-commit-row { padding: 6px 10px; border-radius: 8px; }\n" +
+    ".git-commit-row.selected { background-color: alpha(@accent_bg_color, 0.20); }\n" +
+    ".git-commit-subject { font-weight: 600; }\n" +
+    ".git-ref-chip { background-color: alpha(@accent_bg_color, 0.25); border-radius: 6px;\n" +
+    "                padding: 0 6px; font-size: 11px; }\n" +
+    ".git-ref-chip.remote { background-color: alpha(@window_fg_color, 0.15); }\n" +
+    ".git-section-label { font-weight: 700; opacity: 0.6; font-size: 12px;\n" +
+    "                     margin: 10px 8px 4px 8px; }\n" +
+    ".git-file-row { padding: 3px 8px; border-radius: 6px; }\n" +
+    ".git-file-row:hover { background-color: alpha(@window_fg_color, 0.08); }\n" +
+    ".git-state-M { color: @warning_color; }\n" +
+    ".git-state-A { color: @success_color; }\n" +
+    ".git-state-D { color: @error_color; }\n" +
+    ".git-state-U { color: @error_color; font-weight: 700; }\n" +
+    ".git-state-untracked { color: alpha(@text_color, 0.55); }\n" +
+    ".diff-add  { background-color: alpha(@success_color, 0.18); }\n" +
+    ".diff-del  { background-color: alpha(@error_color, 0.18); }\n" +
+    ".diff-hunk { color: @accent_color; }\n" +
+    ".git-commit-box { border-top: 1px solid alpha(@window_fg_color, 0.12); }\n" +
+    ".git-toolbar-pill { background-color: alpha(@window_fg_color, 0.08);\n" +
+    "                    border-radius: 999px; padding: 2px; }\n" +
+    ".git-conflict-banner { background-color: alpha(@error_color, 0.18);\n" +
+    "                       border-radius: 10px; padding: 8px 12px; }\n" +
+    ""
+}

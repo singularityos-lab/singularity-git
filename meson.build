@@ -1,4 +1,4 @@
-project('singularity-git', ['vala', 'c'],
+project('singularity-git', 'c',
   version: '0.1.0',
   meson_version: '>= 0.59.0'
 )
@@ -7,54 +7,76 @@ i18n = import('i18n')
 add_project_arguments('-DGETTEXT_PACKAGE="singularity-git"', language: 'c')
 subdir('po')
 
-gnome = import('gnome')
+foundation_binary = get_option('foundation_binary')
 
-gtk_dep       = dependency('sit-1')
-gee_dep       = dependency('gee-0.8')
-gtksource_dep = dependency('gtksourceview-5')
+if get_option('legacy_vala')
+  add_languages('vala', native: false)
 
-libsingularity_dep = dependency('singularity-1.0',
-  fallback: ['libsingularity', 'libsingularity_dep']
-)
+  gnome = import('gnome')
 
-if not meson.is_subproject() and libsingularity_dep.type_name() == 'internal'
-  libsingularity_vapi_dir = join_paths(meson.project_build_root(), 'subprojects', 'libsingularity')
-  add_project_arguments(['--vapidir=' + libsingularity_vapi_dir], language: 'vala')
+  gtk_dep       = dependency('sit-1')
+  gee_dep       = dependency('gee-0.8')
+  gtksource_dep = dependency('gtksourceview-5')
+
+  libsingularity_dep = dependency('singularity-1.0',
+    fallback: ['libsingularity', 'libsingularity_dep']
+  )
+
+  if not meson.is_subproject() and libsingularity_dep.type_name() == 'internal'
+    libsingularity_vapi_dir = join_paths(meson.project_build_root(), 'subprojects', 'libsingularity')
+    add_project_arguments(['--vapidir=' + libsingularity_vapi_dir], language: 'vala')
+  endif
+
+  subdir('ui')
+
+  resources = gnome.compile_resources(
+    'singularity-git-resources',
+    'resources/dev.sinty.git.gresource.xml',
+    source_dir: [meson.current_source_dir(), meson.current_build_dir()],
+    dependencies: main_ui
+  )
+
+  sources = files(
+    'legacy/src/main.vala',
+    'legacy/src/diff_window.vala',
+    'legacy/src/window.vala',
+    'legacy/src/app.vala',
+    'legacy/src/agent_intents.vala',
+  )
+
+  executable('singularity-git',
+    sources + [resources],
+    dependencies: [gtk_dep, gee_dep, gtksource_dep, libsingularity_dep],
+    install: true
+  )
+
+  shared_module('singularity-git-widget',
+    files('legacy/widget/repo_status_widget.vala'),
+    dependencies: [gtk_dep, gee_dep, libsingularity_dep, dependency('gio-unix-2.0')],
+    install: true,
+    install_dir: get_option('libdir') / 'singularity' / 'widgets'
+  )
+  install_data('widget/dev.sinty.git.repo-status.widget',
+    install_dir: get_option('datadir') / 'singularity' / 'widgets'
+  )
+elif foundation_binary == ''
+  foundationc = find_program('foundationc')
+  custom_target('singularity-git',
+    output: 'singularity-git',
+    command: [foundationc, 'build', meson.current_source_dir() / 'singularity-git',
+              '--backend', 'llvm', '-o', '@OUTPUT@'],
+    build_always_stale: true,
+    build_by_default: true,
+    install: true,
+    install_dir: get_option('bindir')
+  )
+else
+  install_data(foundation_binary,
+    rename: 'singularity-git',
+    install_mode: 'rwxr-xr-x',
+    install_dir: get_option('bindir')
+  )
 endif
-
-subdir('ui')
-
-resources = gnome.compile_resources(
-  'singularity-git-resources',
-  'resources/dev.sinty.git.gresource.xml',
-  source_dir: [meson.current_source_dir(), meson.current_build_dir()],
-  dependencies: main_ui
-)
-
-sources = files(
-  'src/main.vala',
-  'src/diff_window.vala',
-  'src/window.vala',
-  'src/app.vala',
-  'src/agent_intents.vala',
-)
-
-executable('singularity-git',
-  sources + [resources],
-  dependencies: [gtk_dep, gee_dep, gtksource_dep, libsingularity_dep],
-  install: true
-)
-
-shared_module('singularity-git-widget',
-  files('widget/repo_status_widget.vala'),
-  dependencies: [gtk_dep, gee_dep, libsingularity_dep, dependency('gio-unix-2.0')],
-  install: true,
-  install_dir: get_option('libdir') / 'singularity' / 'widgets'
-)
-install_data('widget/dev.sinty.git.repo-status.widget',
-  install_dir: get_option('datadir') / 'singularity' / 'widgets'
-)
-
 install_data('data/dev.sinty.git.desktop',
   install_dir: get_option('datadir') / 'applications'
 )

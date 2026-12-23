@@ -1,0 +1,14 @@
+package main
+
+import sinty.i18n
+import sit.gio as gio
+
+fn domainName() String { "singularity-git" }
+
+fn applicationId() String { "dev.sinty.git" }
+
+/// Translates a message of the application.
+fn tr(message String) String { i18n.TrIn(domainName(), message) }
+
+/// Fills a message with values.
+fn fill(message String, values [gio.PrintfArg]) String { gio.StrdupPrintf(message, values) }

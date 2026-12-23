@@ -1,0 +1,1225 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sit
+import sit.gio as gio
+import std.format
+import std.path
+import std.text
+import texts
+
+struct gitWindowState {
+    repos col.Vec<sinty.GitRepo>
+    current Option<sinty.GitRepo>
+    showsCommit bool
+    selectedCommit String
+    files col.Vec<DiffFileRef>
+    commits texts.List
+    reloading bool
+    reloadAgain bool
+    afterReload Option<fn() void>
+}
+
+@threadlocal
+var gitWindows col.Map<gitWindowState> = col.NewMap<gitWindowState>()
+
+@threadlocal
+var repoButtons col.Map<col.Vec<sit.Button>> = col.NewMap<col.Vec<sit.Button>>()
+
+/// The repository window: repositories and branches, the history, and the details of a commit or of the working tree.
+struct GitWindow {
+    Shell sinty.AppWindow
+    host sinty.AppHost
+    stack sit.Stack
+    repoList sit.ListBox
+    branchesBox sit.Box
+    statusLabel sit.Label
+    commitList sit.ListBox
+    workingBadge sit.Label
+    fileListBox sit.Box
+    conflictBanner sit.Box
+    diff sinty.DiffView
+    commitRevealer sit.Revealer
+    commitMessage sit.TextView
+
+    fn key(self) String { sinty.WidgetKey(self.Shell.Window) }
+
+    fn handle(self) GitWindow {
+        GitWindow {
+            Shell = self.Shell
+            host = self.host
+            stack = self.stack
+            repoList = self.repoList
+            branchesBox = self.branchesBox
+            statusLabel = self.statusLabel
+            commitList = self.commitList
+            workingBadge = self.workingBadge
+            fileListBox = self.fileListBox
+            conflictBanner = self.conflictBanner
+            diff = self.diff
+            commitRevealer = self.commitRevealer
+            commitMessage = self.commitMessage
+        }
+    }
+
+    fn change(self, apply fn(&gitWindowState) void) void {
+        const key = self.key()
+        gitWindows.Edit(fn(&windows col.Map<gitWindowState>) void capture(key, apply) {
+            discard windows.Edit(key, apply)
+        })
+    }
+
+    /// Returns the repository shown.
+    fn CurrentRepo(self) Option<sinty.GitRepo> {
+        var found Option<sinty.GitRepo> = .None
+        self.change(fn(&state gitWindowState) void capture(&found) {
+            found = copyRepo(state.current)
+        })
+        found
+    }
+
+    /// Returns the open repositories.
+    fn OpenRepos(self) col.Vec<sinty.GitRepo> {
+        var found = col.NewVec<sinty.GitRepo>()
+        self.change(fn(&state gitWindowState) void capture(&found) {
+            state.repos.Each(fn(_ i32, repo sinty.GitRepo) void capture(&found) { found.Push(repo.Clone()) })
+        })
+        found
+    }
+
+    /// Finds an open repository by its top folder.
+    fn FindRepo(self, top String) Option<sinty.GitRepo> {
+        const repos = self.OpenRepos()
+        var index = 0
+        while index < repos.Len() {
+            const repo = col.At<sinty.GitRepo>(repos, index)
+            if repo.Path == top return .Some(repo)
+            index += 1
+        }
+        .None
+    }
+
+    fn indexOf(self, repo sinty.GitRepo) i32 {
+        const repos = self.OpenRepos()
+        var index = 0
+        while index < repos.Len() {
+            if col.At<sinty.GitRepo>(repos, index).Same(repo) return index
+            index += 1
+        }
+        -1
+    }
+
+    fn isCurrent(self, repo sinty.GitRepo) bool {
+        const current = self.CurrentRepo() else { return false }
+        current.Same(repo)
+    }
+
+    /// Shows an open repository.
+    fn ShowRepo(self, repo sinty.GitRepo) void {
+        if !self.isCurrent(repo) { self.selectRepo(repo) }
+    }
+
+    fn showsCommit(self) bool {
+        var shows = false
+        self.change(fn(&state gitWindowState) void capture(&shows) { shows = state.showsCommit })
+        shows
+    }
+
+    fn selectedCommit(self) String {
+        var hash = ""
+        self.change(fn(&state gitWindowState) void capture(&hash) { hash = text.Copy(state.selectedCommit) })
+        hash
+    }
+
+    fn hasRepo(self) bool {
+        const repo = self.CurrentRepo() else { return false }
+        discard repo
+        true
+    }
+
+    fn showMain(self) void {
+        self.stack.SetVisibleChildName(if self.OpenRepos().Len() > 0 { "main" } else { "welcome" })
+    }
+
+    fn setupActions(self) void {
+        const window = self.handle()
+        self.Shell.AddCommand("open-repo", fn() void capture(window) { window.ChooseRepository() })
+        self.Shell.AddCommand("refresh", fn() void capture(window) { window.reloadRepo() })
+        self.Shell.AddCommand("new-branch", fn() void capture(window) { window.askNewBranch() })
+        self.Shell.AddCommand("fetch", fn() void capture(window) { window.runRepoOperation("fetch") })
+        self.Shell.AddCommand("pull", fn() void capture(window) { window.runRepoOperation("pull") })
+        self.Shell.AddCommand("push", fn() void capture(window) { window.runRepoOperation("push") })
+        self.Shell.AddCommand("detach-diff", fn() void capture(window) { window.detachDiff() })
+        self.Shell.AddCommand("close-repo", fn() void capture(window) {
+            const repo = window.CurrentRepo() else { return }
+            window.closeRepo(repo)
+        })
+        self.Shell.AddCommand("show-working", fn() void capture(window) { window.showWorkingChanges(fn() void {}) })
+        self.Shell.AddCommand("stage-all", fn() void capture(window) { window.stageAll() })
+        self.Shell.AddCommand("commit", fn() void capture(window) { window.commitStaged() })
+        self.Shell.AddCommand("close", fn() void capture(window) { window.Shell.Window.Close() })
+    }
+
+    fn setupToolbar(self) void {
+        const window = self.handle()
+        const shell = self.Shell
+        var shown = col.NewVec<sit.Button>()
+        shown.Push(shell.AddBubbleIcon("folder-open-symbolic", tr("Open Repository…"), fn() void capture(window) {
+            window.ChooseRepository()
+        }))
+        shown.Push(shell.AddBubbleIcon("view-refresh-symbolic", tr("Refresh"), fn() void capture(window) {
+            window.reloadRepo()
+        }))
+        shown.Push(shell.AddBubbleIcon("list-add-symbolic", tr("New Branch…"), fn() void capture(window) {
+            window.askNewBranch()
+        }))
+        shown.Push(shell.AddBubbleIcon("mail-send-receive-symbolic", tr("Fetch"), fn() void capture(window) {
+            window.runRepoOperation("fetch")
+        }))
+        shown.Push(shell.AddBubbleIcon("folder-download-symbolic", tr("Pull (fast-forward)"), fn() void capture(window) {
+            window.runRepoOperation("pull")
+        }))
+        shown.Push(shell.AddBubbleIcon("send-to-symbolic", tr("Push"), fn() void capture(window) {
+            window.runRepoOperation("push")
+        }))
+        shown.Push(shell.AddBubbleIcon("view-restore-symbolic", tr("Open diff in a separate window"), fn() void
+            capture(window) { window.detachDiff() }))
+        const key = self.key()
+        var pending Option<col.Vec<sit.Button>> = .Some($shown)
+        repoButtons.Edit(fn(&buttons col.Map<col.Vec<sit.Button>>) void capture(key, &pending) {
+            const made = replace pending with .None else { return }
+            buttons.Set(key, $made)
+        })
+        self.updateToolbar()
+    }
+
+    /// Hides the repository actions when no repository is open.
+    fn updateToolbar(self) void {
+        const has = self.hasRepo()
+        const working = has && !self.showsCommit()
+        for name in ["refresh", "new-branch", "fetch", "pull", "push", "detach-diff", "close-repo", "show-working"] {
+            self.Shell.EnableCommand(name, has)
+        }
+        for name in ["stage-all", "commit"] { self.Shell.EnableCommand(name, working) }
+        var buttons = col.NewVec<sit.Button>()
+        const key = self.key()
+        repoButtons.With(fn(all col.Map<col.Vec<sit.Button>>) void capture(key, &buttons) {
+            discard all.Visit(key, fn(shown col.Vec<sit.Button>) void capture(&buttons) {
+                shown.Each(fn(_ i32, button sit.Button) void capture(&buttons) { buttons.Push(button) })
+            })
+        })
+        buttons.Each(fn(_ i32, button sit.Button) void capture(has) { button.SetVisible(has) })
+    }
+
+    /// Opens every repository under a folder, or the one the folder belongs to.
+    fn OpenRepoAt(self, folder String, $done fn() void) void {
+        var found = texts.NewList()
+        discoverRepos(folder, &found, 0)
+        if found.Len() > 0 {
+            self.openFound(found)
+            done()
+            return
+        }
+        const window = self.handle()
+        const place = text.Copy(folder)
+        sinty.RunGitIn(folder, ["git", "rev-parse", "--show-toplevel"], fn(result sinty.GitResult) void
+            capture(window, $place, $done) {
+                const top = gio.StrStrip(result.StdoutText)
+                if !result.Ok || top == "" {
+                    window.showError(tr("Can't Open Repository"), place + "\n\n" + openFailure(result))
+                    done()
+                    return
+                }
+                var one = texts.NewList()
+                one.Append($top)
+                window.openFound(one)
+                done()
+            })
+    }
+
+    fn openFound(self, tops texts.List) void {
+        var index = 0
+        while index < tops.Len() {
+            const top = tops.At(index)
+            index += 1
+            rememberRecent(top)
+            const existing = self.FindRepo(top)
+            const repo = existing else { self.addRepo(top) }
+            if index == 1 { self.selectRepo(repo) }
+        }
+    }
+
+    fn addRepo(self, top String) sinty.GitRepo {
+        const repo = sinty.NewGitRepo(top)
+        const window = self.handle()
+        const watched = repo.Clone()
+        discard repo.OnChanged(fn() void capture(window, $watched) {
+            if window.isCurrent(watched) { window.reloadRepo() }
+        })
+        self.change(fn(&state gitWindowState) void capture(repo) { state.repos.Push(repo.Clone()) })
+        self.addRepoRow(repo)
+        repo
+    }
+
+    /// Returns what the window needs to open on another device.
+    fn SaveMigration(self) sinty.Variant {
+        var paths = texts.NewList()
+        const repos = self.OpenRepos()
+        var index = 0
+        while index < repos.Len() {
+            paths.Append(sinty.MigrationPortablePath(col.At<sinty.GitRepo>(repos, index).Path))
+            index += 1
+        }
+        var shown = ""
+        match self.CurrentRepo() {
+            Some(repo): { shown = sinty.MigrationPortablePath(repo.Path) }
+            None: {}
+        }
+        const commit = if self.showsCommit() { self.selectedCommit() } else { "" }
+        var data = sinty.NewVariantBuilder("a{sv}")
+        data.AddEntry("repos", sinty.VariantStrings(paths))
+        data.AddEntry("current", sinty.VariantText(shown))
+        data.AddEntry("commit", sinty.VariantText(commit))
+        data.End()
+    }
+
+    /// Opens what SaveMigration kept, as far as it exists here.
+    fn RestoreMigration(self, data sinty.Variant) void {
+        match data.Lookup("repos") {
+            Some(saved): { if saved.Is("as") { self.restoreRepos(saved.Strings()) } }
+            None: {}
+        }
+        const commit = data.LookupText("commit", "")
+        if commit != "" {
+            self.change(fn(&state gitWindowState) void capture(commit) {
+                state.showsCommit = true
+                state.selectedCommit = text.Copy(commit)
+            })
+        }
+        const wanted = data.LookupText("current", "")
+        var chosen Option<sinty.GitRepo> = .None
+        if wanted != "" { chosen = self.FindRepo(sinty.MigrationLocalPath(wanted)) }
+        const repos = self.OpenRepos()
+        if repos.Len() > 0 {
+            const repo = chosen else { col.At<sinty.GitRepo>(repos, 0) }
+            self.selectRepo(repo)
+        }
+        self.showMain()
+    }
+
+    fn restoreRepos(self, saved texts.List) void {
+        var index = 0
+        while index < saved.Len() {
+            const top = sinty.MigrationLocalPath(saved.At(index))
+            index += 1
+            match self.FindRepo(top) {
+                Some(_): { continue }
+                None: {}
+            }
+            if sinty.FileExists(path.Join(top, ".git")) { discard self.addRepo(top) }
+        }
+    }
+
+    /// Runs a handler when the reload in progress ends; false when none is.
+    fn AfterReload(self, $handler fn() void) bool {
+        var pending Option<fn() void> = .Some($handler)
+        var waiting = false
+        self.change(fn(&state gitWindowState) void capture(&pending, &waiting) {
+            if !state.reloading return
+            waiting = true
+            state.afterReload = replace pending with .None
+        })
+        waiting
+    }
+
+    fn addRepoRow(self, repo sinty.GitRepo) void {
+        const row = sit.NewListBoxRow()
+        row.AddCssClass("git-repo-row")
+        const line = sit.NewBox(.Horizontal, 8)
+        line.Append(sit.NewImageFromIconName("folder-symbolic"))
+        line.Append(expandingLabel(repo.DisplayName, .Middle))
+        const close = flatIconButton("window-close-symbolic", tr("Close repository"))
+        const window = self.handle()
+        const closed = repo.Clone()
+        discard close.OnClicked(fn() void capture(window, $closed) { window.closeRepo(closed) })
+        line.Append(close)
+        row.SetChild(line)
+        self.repoList.Append(row)
+    }
+
+    fn closeRepo(self, repo sinty.GitRepo) void {
+        const index = self.indexOf(repo)
+        if index < 0 return
+        const wasCurrent = self.isCurrent(repo)
+        self.change(fn(&state gitWindowState) void capture(index, wasCurrent) {
+            discard state.repos.RemoveAt(index)
+            if wasCurrent { state.current = .None }
+        })
+        match self.repoList.GetRowAtIndex(index) {
+            Some(row): { self.repoList.Remove(row) }
+            None: {}
+        }
+        if wasCurrent { self.showNextRepo() }
+        self.updateToolbar()
+        self.showMain()
+    }
+
+    fn showNextRepo(self) void {
+        const left = self.OpenRepos()
+        if left.Len() > 0 {
+            self.selectRepo(col.At<sinty.GitRepo>(left, 0))
+            return
+        }
+        self.clearViews()
+        self.Shell.SetTitle(tr("Git"))
+    }
+
+    fn repoSelected(self, index i32) void {
+        const repos = self.OpenRepos()
+        if index < 0 || index >= repos.Len() return
+        self.ShowRepo(col.At<sinty.GitRepo>(repos, index))
+    }
+
+    fn selectRepo(self, repo sinty.GitRepo) void {
+        self.focusRepo(repo)
+        self.reloadRepo()
+    }
+
+    fn focusRepo(self, repo sinty.GitRepo) void {
+        self.change(fn(&state gitWindowState) void capture(repo) { state.current = .Some(repo.Clone()) })
+        self.Shell.SetTitle(tr("Git - ") + repo.DisplayName)
+        match self.repoList.GetRowAtIndex(self.indexOf(repo)) {
+            Some(row): { self.repoList.SelectRow(row) }
+            None: {}
+        }
+        self.updateToolbar()
+        self.showMain()
+    }
+
+    /// Reads the repository again; requests made meanwhile become one more reload.
+    fn reloadRepo(self) void {
+        if !self.hasRepo() return
+        var busy = false
+        self.change(fn(&state gitWindowState) void capture(&busy) {
+            busy = state.reloading
+            if busy { state.reloadAgain = true }
+            state.reloading = true
+        })
+        if busy return
+        const window = self.handle()
+        self.refreshBranches()
+    }
+
+    fn reloadDetails(self) void {
+        const window = self.handle()
+        const finish = fn() void capture(window) { window.finishReload() }
+        if !self.showsCommit() {
+            self.showWorkingChanges($finish)
+            return
+        }
+        self.showCommit(self.selectedCommit(), $finish)
+    }
+
+    fn finishReload(self) void {
+        var again = false
+        var waiting Option<fn() void> = .None
+        self.change(fn(&state gitWindowState) void capture(&again, &waiting) {
+            state.reloading = false
+            again = state.reloadAgain
+            state.reloadAgain = false
+            waiting = replace state.afterReload with .None
+        })
+        match waiting {
+            Some(handler): { handler() }
+            None: {}
+        }
+        if again { self.reloadRepo() }
+    }
+
+    fn refreshBranches(self) void {
+        clearBox(self.branchesBox)
+        const repo = self.CurrentRepo() else {
+            self.refreshAfterBranches()
+            return
+        }
+        const window = self.handle()
+        repo.Branches(fn(branches col.Vec<sinty.BranchInfo>) void capture(window) {
+            window.appendBranchSection("Local", branches, false)
+            window.appendBranchSection("Remote", branches, true)
+            window.refreshStatus()
+        })
+    }
+
+    fn refreshAfterBranches(self) void {
+        const window = self.handle()
+        self.refreshLog(fn() void capture(window) { window.reloadDetails() })
+    }
+
+    fn refreshStatus(self) void {
+        const repo = self.CurrentRepo() else {
+            self.refreshAfterBranches()
+            return
+        }
+        const window = self.handle()
+        repo.Status(fn(status sinty.GitStatusReport) void capture(window) {
+            var line = "on " + status.Branch
+            if status.Ahead > 0 { line = line + "  " + upMark() + format.I32(status.Ahead) }
+            if status.Behind > 0 { line = line + "  " + downMark() + format.I32(status.Behind) }
+            window.statusLabel.SetLabel(line)
+            window.showBadge(status.Total())
+            window.refreshAfterBranches()
+        })
+    }
+
+    fn showBadge(self, total i32) void {
+        self.workingBadge.SetLabel(format.I32(total))
+        self.workingBadge.SetVisible(total > 0)
+    }
+
+    fn appendBranchSection(self, title String, branches col.Vec<sinty.BranchInfo>, remote bool) void {
+        var titled = false
+        var index = 0
+        while index < branches.Len() {
+            const branch = col.At<sinty.BranchInfo>(branches, index)
+            index += 1
+            if branch.IsRemote != remote continue
+            if !titled {
+                self.branchesBox.Append(sectionLabel(title))
+                titled = true
+            }
+            self.branchesBox.Append(self.newBranchRow(branch))
+        }
+    }
+
+    fn newBranchRow(self, branch sinty.BranchInfo) sit.Button {
+        const button = sit.NewButton()
+        button.AddCssClass("flat")
+        button.AddCssClass("git-branch-row")
+        if branch.IsCurrent { button.AddCssClass("current") }
+        const row = sit.NewBox(.Horizontal, 6)
+        const icon = if branch.IsRemote { "network-server-symbolic" } else { "media-playlist-shuffle-symbolic" }
+        row.Append(sit.NewImageFromIconName(icon))
+        row.Append(expandingLabel(branch.Name, .Middle))
+        if branch.Ahead > 0 || branch.Behind > 0 {
+            const counts = [gio.PrintfD(i64.From(branch.Ahead)), gio.PrintfD(i64.From(branch.Behind))]
+            const track = sit.NewLabel(fill(tr(upMark() + "%d " + downMark() + "%d"), counts))
+            track.AddCssClass("caption")
+            track.AddCssClass("dim-label")
+            row.Append(track)
+        }
+        button.SetChild(row)
+        const window = self.handle()
+        const name = text.Copy(branch.Name)
+        discard button.OnClicked(fn() void capture(window, $name) {
+            const repo = window.CurrentRepo() else { return }
+            repo.Checkout(name, fn(result sinty.GitResult) void {
+                if !result.Ok { toast("Checkout failed: " + result.StderrText) }
+            })
+        })
+        button
+    }
+
+    fn refreshLog(self, $done fn() void) void {
+        self.commitList.RemoveAll()
+        self.change(fn(&state gitWindowState) void { state.commits = texts.NewList() })
+        const repo = self.CurrentRepo() else {
+            done()
+            return
+        }
+        const window = self.handle()
+        repo.Log(500, "", fn(commits col.Vec<sinty.CommitInfo>) void capture(window, $done) {
+            const chosen = if window.showsCommit() { window.selectedCommit() } else { "" }
+            commits.Each(fn(_ i32, commit sinty.CommitInfo) void capture(window, chosen) {
+                const row = newCommitRow(commit)
+                window.change(fn(&state gitWindowState) void capture(commit) {
+                    state.commits.Append(text.Copy(commit.Hash))
+                })
+                window.commitList.Append(row)
+                if chosen != "" && commit.Hash == chosen { window.commitList.SelectRow(row) }
+            })
+            done()
+        })
+    }
+
+    fn commitActivated(self, row sit.ListBoxRow) void {
+        const index = row.GetIndex()
+        var hash = ""
+        self.change(fn(&state gitWindowState) void capture(index, &hash) {
+            if index >= 0 && index < state.commits.Len() { hash = state.commits.At(index) }
+        })
+        if hash != "" { self.showCommit(hash, fn() void {}) }
+    }
+
+    fn setFiles(self, files col.Vec<DiffFileRef>) void {
+        self.change(fn(&state gitWindowState) void capture(files) { state.files = copyFileRefs(files) })
+    }
+
+    fn showCommit(self, hash String, $done fn() void) void {
+        const repo = self.CurrentRepo() else {
+            done()
+            return
+        }
+        self.change(fn(&state gitWindowState) void capture(hash) {
+            state.showsCommit = true
+            state.selectedCommit = text.Copy(hash)
+        })
+        self.updateToolbar()
+        self.commitRevealer.SetRevealChild(false)
+        self.conflictBanner.SetVisible(false)
+        clearBox(self.fileListBox)
+        self.setFiles(col.NewVec<DiffFileRef>())
+        const window = self.handle()
+        const wanted = text.Copy(hash)
+        const source = repo.Clone()
+        repo.CommitFiles(hash, fn(names texts.List) void capture(window, $wanted, $source, $done) {
+            var files = col.NewVec<DiffFileRef>()
+            var index = 0
+            while index < names.Len() {
+                const file = NewDiffFileRef(names.At(index), .Modified, "commit")
+                window.fileListBox.Append(window.newFileRow(file))
+                files.Push($file)
+                index += 1
+            }
+            window.setFiles(files)
+            source.DiffCommit(wanted, "", fn(diff String) void capture(window, $done) {
+                window.diff.ShowDiff(diff)
+                done()
+            })
+        })
+    }
+
+    fn showWorkingChanges(self, $done fn() void) void {
+        const repo = self.CurrentRepo() else {
+            done()
+            return
+        }
+        self.change(fn(&state gitWindowState) void {
+            state.showsCommit = false
+            state.selectedCommit = ""
+        })
+        self.updateToolbar()
+        self.commitRevealer.SetRevealChild(true)
+        const window = self.handle()
+        repo.Status(fn(status sinty.GitStatusReport) void capture(window, $done) {
+            window.conflictBanner.SetVisible(status.HasConflicts())
+            clearBox(window.fileListBox)
+            window.showBadge(status.Total())
+            const files = workingFiles(status)
+            window.setFiles(files)
+            var section = ""
+            files.Each(fn(_ i32, file DiffFileRef) void capture(window, &section) {
+                if file.Kind != section {
+                    section = text.Copy(file.Kind)
+                    window.fileListBox.Append(sectionLabel(sectionTitle(file.Kind)))
+                }
+                window.fileListBox.Append(window.newFileRow(file))
+            })
+            if status.Total() == 0 { window.diff.ShowMessage("Working tree clean - nothing to commit.") }
+            done()
+        })
+    }
+
+    fn newFileRow(self, file DiffFileRef) sit.Box {
+        const row = sit.NewBox(.Horizontal, 6)
+        row.AddCssClass("git-file-row")
+        row.Append(stateLabel(file.State))
+        const window = self.handle()
+        const button = sit.NewButton()
+        button.AddCssClass("flat")
+        button.SetHexpand(true)
+        button.SetChild(expandingLabel(file.Path, .Middle))
+        const shown = file.Clone()
+        discard button.OnClicked(fn() void capture(window, $shown) { window.fileClicked(shown) })
+        row.Append(button)
+        if file.Kind == "staged" {
+            row.Append(self.fileButton("list-remove-symbolic", tr("Unstage"), file, unstageFile))
+            return row
+        }
+        if file.Kind == "unstaged" || file.Kind == "untracked" {
+            row.Append(self.fileButton("list-add-symbolic", tr("Stage"), file, stageFile))
+        }
+        if file.Kind == "unstaged" {
+            row.Append(self.fileButton("edit-undo-symbolic", tr("Discard changes"), file, discardFile))
+        }
+        if file.Kind == "conflict" {
+            const editor = flatIconButton("document-edit-symbolic", tr("Open in editor"))
+            const name = text.Copy(file.Path)
+            discard editor.OnClicked(fn() void capture(window, $name) {
+                const repo = window.CurrentRepo() else { return }
+                openInEditor(repo.Path, name)
+            })
+            row.Append(editor)
+            row.Append(self.fileButton("object-select-symbolic", tr("Mark resolved (stage)"), file, resolveFile))
+        }
+        row
+    }
+
+    fn fileButton(
+        self,
+        icon String,
+        tooltip String,
+        file DiffFileRef,
+        $run fn(sinty.GitRepo, String, $fn(sinty.GitResult) void) void
+    ) sit.Button {
+        const button = flatIconButton(icon, tooltip)
+        const window = self.handle()
+        const name = text.Copy(file.Path)
+        discard button.OnClicked(fn() void capture(window, $name, $run) {
+            const repo = window.CurrentRepo() else { return }
+            run(repo, name, fn(result sinty.GitResult) void capture(window) {
+                discard result
+                window.showWorkingChanges(fn() void {})
+            })
+        })
+        button
+    }
+
+    fn fileClicked(self, file DiffFileRef) void {
+        const repo = self.CurrentRepo() else { return }
+        const window = self.handle()
+        loadFileDiff(repo, self.selectedCommit(), file, fn(diff String) void capture(window) {
+            showFileDiff(window.diff, diff)
+        })
+    }
+
+    fn stageAll(self) void {
+        const repo = self.CurrentRepo() else { return }
+        const window = self.handle()
+        repo.StageAll(fn(result sinty.GitResult) void capture(window) {
+            discard result
+            window.showWorkingChanges(fn() void {})
+        })
+    }
+
+    fn commitStaged(self) void {
+        const repo = self.CurrentRepo() else { return }
+        const message = gio.StrStrip(sit.TextBufferText(self.commitMessage.GetBuffer()))
+        if message == "" {
+            toast("Enter a commit message.")
+            return
+        }
+        const window = self.handle()
+        repo.Commit(message, fn(result sinty.GitResult) void capture(window) {
+            if !result.Ok {
+                toast("Commit failed: " + result.StderrText)
+                return
+            }
+            window.commitMessage.GetBuffer().SetText("", -1)
+            window.showWorkingChanges(fn() void {})
+        })
+    }
+
+    fn runRepoOperation(self, name String) void {
+        const repo = self.CurrentRepo() else { return }
+        const window = self.handle()
+        const label = text.Copy(name)
+        const finish = fn(result sinty.GitResult) void capture(window, $label) {
+            toast(if result.Ok { label + " ok" } else { label + " failed: " + result.StderrText })
+            window.reloadRepo()
+        }
+        if name == "fetch" {
+            repo.Fetch($finish)
+            return
+        }
+        if name == "pull" {
+            repo.Pull($finish)
+            return
+        }
+        repo.Push($finish)
+    }
+
+    /// Asks for a folder and opens its repositories.
+    fn ChooseRepository(self) void {
+        const dialog = sit.NewFileDialog()
+        dialog.SetTitle("Open Repository")
+        dialog.SetAcceptLabel("Open")
+        const window = self.handle()
+        dialog.SelectFolderAsync(.Some(self.Shell.Window), .None, fn(
+            asked sit.FileDialog,
+            $result sit.FileDialogResult
+        ) void capture(window) {
+            const chosen = asked.SelectFolderFinish($result) else { return }
+            var folder = text.Copy(chosen)
+            if text.StartsWith(chosen, "file:") { folder = sinty.PathFromUri(chosen) }
+            if folder == "" {
+                toast("Couldn't resolve the selected folder path.")
+                return
+            }
+            window.OpenRepoAt(folder, fn() void {})
+        })
+    }
+
+    /// Opens the diff in its own window with the current changes listed on the left.
+    fn detachDiff(self) void {
+        const repo = self.CurrentRepo() else { return }
+        var files = col.NewVec<DiffFileRef>()
+        self.change(fn(&state gitWindowState) void capture(&files) { files = copyFileRefs(state.files) })
+        if files.Len() == 0 return
+        const commit = if self.showsCommit() { self.selectedCommit() } else { "" }
+        const title = if commit != "" { "Commit " + shortHash(commit) } else { "Working Changes" }
+        newDiffWindow(self.host, repo, commit, title, files).Shell.Present()
+    }
+
+    fn askNewBranch(self) void {
+        if !self.hasRepo() return
+        const dialog = sinty.NewAppDialog(self.Shell.Window, tr("New Branch"), 380, false)
+        dialog.Window.SetDefaultSize(380, 170)
+        const box = sit.NewBox(.Vertical, 16)
+        box.SetMarginTop(24)
+        box.SetMarginBottom(24)
+        box.SetMarginStart(24)
+        box.SetMarginEnd(24)
+        const entry = sit.NewEntry()
+        entry.SetPlaceholderText(tr("branch name"))
+        entry.SetHexpand(true)
+        sinty.AttachEditableMenu(entry, false)
+        box.Append(entry)
+        const buttons = sit.NewBox(.Horizontal, 8)
+        buttons.SetHalign(.End)
+        const cancel = sit.NewButtonWithLabel(tr("Cancel"))
+        cancel.AddCssClass("flat")
+        discard cancel.OnClicked(fn() void capture(dialog) { dialog.CloseDialog() })
+        dialog.SetCancelButton(cancel)
+        const create = sit.NewButtonWithLabel(tr("Create & Checkout"))
+        create.AddCssClass("suggested-action")
+        const window = self.handle()
+        const submit = fn() void capture(window, dialog, entry) {
+            const name = gio.StrStrip(entry.GetText())
+            if name == "" return
+            window.createBranch(name)
+            dialog.CloseDialog()
+        }
+        discard create.OnClicked($submit)
+        buttons.Append(cancel)
+        buttons.Append(create)
+        box.Append(buttons)
+        const keys = sit.NewEventControllerKey()
+        discard keys.OnKeyPressed(fn(keyval u32, keycode u32, state u32) bool capture(create) {
+            discard keycode
+            discard state
+            if keyval != 65293 && keyval != 65421 return false
+            discard create.Activate()
+            true
+        })
+        entry.AddController(keys)
+        dialog.Content.Append(box)
+        dialog.OpenDialog()
+    }
+
+    fn createBranch(self, name String) void {
+        const repo = self.CurrentRepo() else { return }
+        const window = self.handle()
+        repo.CreateBranch(name, true, fn(result sinty.GitResult) void capture(window) {
+            if !result.Ok { window.showError(tr("Branch Failed"), gio.StrStrip(result.StderrText)) }
+        })
+    }
+
+    fn clearViews(self) void {
+        clearBox(self.branchesBox)
+        self.commitList.RemoveAll()
+        self.change(fn(&state gitWindowState) void { state.commits = texts.NewList() })
+        clearBox(self.fileListBox)
+        self.diff.Clear()
+        self.statusLabel.SetLabel("")
+    }
+
+    fn showError(self, title String, detail String) void {
+        sit.Warning(domainName(), "git: " + title + " - " + detail)
+        const dialog = sinty.NewMessageDialog(self.Shell.Window, title, "dialog-error-symbolic", detail, tr("Close"))
+        dialog.Present()
+    }
+}
+
+fn unstageFile(repo sinty.GitRepo, name String, $done fn(sinty.GitResult) void) void { repo.Unstage(name, $done) }
+
+fn stageFile(repo sinty.GitRepo, name String, $done fn(sinty.GitResult) void) void { repo.Stage(name, $done) }
+
+fn discardFile(repo sinty.GitRepo, name String, $done fn(sinty.GitResult) void) void { repo.Discard(name, $done) }
+
+fn resolveFile(repo sinty.GitRepo, name String, $done fn(sinty.GitResult) void) void {
+    repo.StageConflictResolved(name, $done)
+}
+
+/// Returns the arrow shown before the commits to push.
+fn upMark() String { gio.UnicharToUtf8(8593) }
+
+/// Returns the arrow shown before the commits to pull.
+fn downMark() String { gio.UnicharToUtf8(8595) }
+
+fn toast(message String) void { sit.Warning(domainName(), "git: " + message) }
+
+fn openFailure(result sinty.GitResult) String {
+    const detail = gio.StrStrip(result.StderrText)
+    if detail != "" return detail
+    if result.ExitCode < 0 return "Could not run git (is it installed and on PATH?)"
+    "No Git repositories found here."
+}
+
+fn shortHash(hash String) String {
+    if text.ByteLen(hash) <= 10 return text.Copy(hash)
+    texts.Slice(hash, 0, 10)
+}
+
+fn rememberRecent(folder String) void {
+    const manager = sit.RecentManagerGetDefault() else { return }
+    var data = sit.NewRecentData("inode/directory", "singularity-git", "singularity-git %u")
+    data.DisplayName = .Some(gio.PathBasename(folder))
+    discard manager.AddFull(gio.LocalFileUri(folder), data)
+}
+
+/// Collects the repositories under a folder. A repository is not searched further; hidden folders,
+/// node_modules and links are skipped, and depth and count are bounded.
+fn discoverRepos(folder String, &found texts.List, depth i32) void {
+    if found.Len() >= 200 return
+    if sinty.FileExists(path.Join(folder, ".git")) {
+        found.Append(text.Copy(folder))
+        return
+    }
+    if depth >= 5 return
+    const names = sinty.FolderNames(folder)
+    var index = 0
+    while index < names.Len() {
+        const name = names.At(index)
+        index += 1
+        if text.StartsWith(name, ".") || name == "node_modules" continue
+        const child = path.Join(folder, name)
+        if gio.FileTest(child, gio.FileTestIsDir()) && !gio.FileTest(child, gio.FileTestIsSymlink()) {
+            discoverRepos(child, &found, depth + 1)
+        }
+    }
+}
+
+fn clearBox(box sit.Box) void {
+    while true {
+        const child = box.GetFirstChild() else { break }
+        box.Remove(child)
+    }
+}
+
+fn expandingLabel(value String, mode sit.EllipsizeMode) sit.Label {
+    const label = sit.NewLabel(value)
+    label.SetHalign(.Start)
+    label.SetHexpand(true)
+    label.SetEllipsize(mode)
+    label
+}
+
+fn flatIconButton(icon String, tooltip String) sit.Button {
+    const button = sit.NewButtonFromIconName(icon)
+    button.AddCssClass("flat")
+    button.SetTooltipText(tooltip)
+    button
+}
+
+fn sectionLabel(title String) sit.Label {
+    const label = sit.NewLabel(title)
+    label.AddCssClass("git-section-label")
+    label.SetHalign(.Start)
+    label
+}
+
+fn newCommitRow(commit sinty.CommitInfo) sit.ListBoxRow {
+    const row = sit.NewListBoxRow()
+    row.AddCssClass("git-commit-row")
+    const line = sit.NewBox(.Horizontal, 8)
+    const dot = sit.NewBox(.Horizontal, 0)
+    dot.SetSizeRequest(8 + commit.Lane * 10, 0)
+    const marker = sit.NewImageFromIconName("media-record-symbolic")
+    marker.SetPixelSize(10)
+    line.Append(dot)
+    line.Append(marker)
+    const column = sit.NewBox(.Vertical, 1)
+    column.SetHexpand(true)
+    const top = sit.NewBox(.Horizontal, 6)
+    var index = 0
+    while index < commit.Refs.Len() {
+        const name = commit.Refs.At(index)
+        index += 1
+        const chip = sit.NewLabel(name)
+        chip.AddCssClass("git-ref-chip")
+        if text.StartsWith(name, "origin/") { chip.AddCssClass("remote") }
+        top.Append(chip)
+    }
+    const subject = expandingLabel(commit.Subject, .End)
+    subject.AddCssClass("git-commit-subject")
+    top.Append(subject)
+    column.Append(top)
+    const parts = [gio.PrintfS(commit.ShortHash), gio.PrintfS(commit.AuthorName), gio.PrintfS(commit.RelativeDate)]
+    const meta = sit.NewLabel(fill(tr("%s · %s · %s"), parts))
+    meta.SetHalign(.Start)
+    meta.AddCssClass("caption")
+    meta.AddCssClass("dim-label")
+    column.Append(meta)
+    line.Append(column)
+    row.SetChild(line)
+    row
+}
+
+struct gitLayout {
+    root sit.Paned
+    repoList sit.ListBox
+    branchesBox sit.Box
+    statusLabel sit.Label
+    workingButton sit.Button
+    workingBadge sit.Label
+    commitList sit.ListBox
+    conflictBanner sit.Box
+    fileListBox sit.Box
+    bottomBox sit.Box
+}
+
+fn navigationList() sit.ListBox {
+    const list = sit.NewListBox()
+    list.SetSelectionMode(.Single)
+    list.AddCssClass("navigation-sidebar")
+    list
+}
+
+fn verticalScroll(child sit.Widget) sit.ScrolledWindow {
+    const scroll = sit.NewScrolledWindow()
+    scroll.SetVexpand(true)
+    scroll.SetPolicy(.Never, .Automatic)
+    scroll.SetChild(child)
+    scroll
+}
+
+fn sideBox(spacing i32, margin i32) sit.Box {
+    const box = sit.NewBox(.Vertical, spacing)
+    box.SetMarginStart(margin)
+    box.SetMarginEnd(margin)
+    box
+}
+
+/// Builds the panes of the window.
+fn newGitLayout() gitLayout {
+    const root = sit.NewPaned(.Horizontal)
+    root.SetPosition(280)
+    root.SetShrinkStartChild(false)
+
+    const sidebar = sit.NewBox(.Vertical, 0)
+    sidebar.SetSizeRequest(260, -1)
+    sidebar.Append(sectionLabel(tr("REPOSITORIES")))
+    const repoList = navigationList()
+    repoList.SetMarginStart(4)
+    repoList.SetMarginEnd(4)
+    sidebar.Append(repoList)
+    sidebar.Append(sectionLabel(tr("BRANCHES")))
+    const branchesBox = sideBox(2, 4)
+    sidebar.Append(verticalScroll(branchesBox))
+    const statusLabel = sit.NewLabel("")
+    statusLabel.SetHalign(.Start)
+    statusLabel.SetMarginStart(10)
+    statusLabel.SetMarginTop(6)
+    statusLabel.SetMarginBottom(6)
+    statusLabel.SetEllipsize(.End)
+    statusLabel.AddCssClass("caption")
+    statusLabel.AddCssClass("dim-label")
+    sidebar.Append(statusLabel)
+    root.SetStartChild(sidebar)
+
+    const inner = sit.NewPaned(.Horizontal)
+    inner.SetPosition(460)
+    root.SetEndChild(inner)
+
+    const center = sit.NewBox(.Vertical, 0)
+    center.SetSizeRequest(360, -1)
+    const workingButton = sit.NewButton()
+    workingButton.AddCssClass("flat")
+    workingButton.AddCssClass("git-commit-row")
+    const workingLine = sit.NewBox(.Horizontal, 8)
+    workingLine.Append(sit.NewImageFromIconName("document-edit-symbolic"))
+    const workingLabel = sit.NewLabel(tr("Working Changes"))
+    workingLabel.SetHalign(.Start)
+    workingLabel.SetHexpand(true)
+    workingLabel.AddCssClass("git-commit-subject")
+    workingLine.Append(workingLabel)
+    const workingBadge = sit.NewLabel("")
+    workingBadge.SetVisible(false)
+    workingBadge.AddCssClass("git-ref-chip")
+    workingLine.Append(workingBadge)
+    workingButton.SetChild(workingLine)
+    center.Append(workingButton)
+    center.Append(sit.NewSeparator(.Horizontal))
+    const commitList = navigationList()
+    center.Append(verticalScroll(commitList))
+    inner.SetStartChild(center)
+
+    const details = sit.NewBox(.Vertical, 0)
+    details.SetMarginTop(5)
+    const banner = sit.NewBox(.Horizontal, 8)
+    banner.SetMarginStart(12)
+    banner.SetMarginEnd(12)
+    banner.SetVisible(false)
+    banner.AddCssClass("git-conflict-banner")
+    banner.Append(sit.NewImageFromIconName("dialog-warning-symbolic"))
+    const warning = sit.NewLabel(tr("Merge conflicts - resolve files, then stage them."))
+    warning.SetHalign(.Start)
+    warning.SetHexpand(true)
+    banner.Append(warning)
+    details.Append(banner)
+    const split = sit.NewPaned(.Vertical)
+    split.SetVexpand(true)
+    split.SetShrinkStartChild(false)
+    split.SetShrinkEndChild(false)
+    split.SetResizeStartChild(true)
+    split.SetResizeEndChild(true)
+    const fileListBox = sideBox(1, 6)
+    split.SetStartChild(verticalScroll(fileListBox))
+    const bottomBox = sit.NewBox(.Vertical, 0)
+    bottomBox.SetVexpand(true)
+    split.SetEndChild(bottomBox)
+    details.Append(split)
+    inner.SetEndChild(details)
+
+    gitLayout {
+        root = root
+        repoList = repoList
+        branchesBox = branchesBox
+        statusLabel = statusLabel
+        workingButton = workingButton
+        workingBadge = workingBadge
+        commitList = commitList
+        conflictBanner = banner
+        fileListBox = fileListBox
+        bottomBox = bottomBox
+    }
+}
+
+struct commitBox {
+    revealer sit.Revealer
+    message sit.TextView
+    stageAll sit.Button
+    commit sit.Button
+}
+
+/// Builds the commit message box shown under the working changes.
+fn newCommitBox() commitBox {
+    const revealer = sit.NewRevealer()
+    revealer.SetTransitionType(.SlideUp)
+    const box = sit.NewBox(.Vertical, 6)
+    box.AddCssClass("git-commit-box")
+    const message = sit.NewTextView()
+    message.SetWrapMode(.WordChar)
+    message.AddCssClass("git-commit-msg")
+    const overlay = sit.NewOverlay()
+    overlay.SetChild(message)
+    const placeholder = sit.NewLabel(tr("Write a commit message…"))
+    placeholder.AddCssClass("dim-label")
+    placeholder.SetHalign(.Start)
+    placeholder.SetValign(.Start)
+    placeholder.SetMarginTop(6)
+    placeholder.SetMarginStart(8)
+    placeholder.SetCanTarget(false)
+    overlay.AddOverlay(placeholder)
+    const buffer = message.GetBuffer()
+    discard buffer.OnChanged(fn() void capture(buffer, placeholder) {
+        placeholder.SetVisible(sit.TextBufferText(buffer) == "")
+    })
+    const scroll = sit.NewScrolledWindow()
+    scroll.SetMinContentHeight(56)
+    scroll.SetMaxContentHeight(120)
+    scroll.SetChild(overlay)
+    box.Append(scroll)
+    const wrap = sit.NewBox(.Vertical, 0)
+    wrap.SetMarginBottom(6)
+    const line = sit.NewBox(.Horizontal, 8)
+    const stageAll = sit.NewButtonWithLabel(tr("Stage All"))
+    line.Append(stageAll)
+    const spacer = sit.NewBox(.Horizontal, 0)
+    spacer.SetHexpand(true)
+    line.Append(spacer)
+    const commit = sit.NewButtonWithLabel(tr("Commit"))
+    commit.AddCssClass("suggested-action")
+    line.Append(commit)
+    wrap.Append(line)
+    box.Append(wrap)
+    revealer.SetChild(box)
+    commitBox { revealer = revealer message = message stageAll = stageAll commit = commit }
+}
+
+/// Creates the repository window on its welcome page.
+fn newGitWindow(host sinty.AppHost) GitWindow {
+    const shell = host.NewWindow(tr("Git"), 1280, 800)
+    const layout = newGitLayout()
+    const diff = sinty.NewDiffView()
+    diff.Root.SetVexpand(true)
+    layout.bottomBox.Append(diff.Root)
+    const composer = newCommitBox()
+    layout.bottomBox.Append(composer.revealer)
+    const stack = sit.NewStack()
+    const window = GitWindow {
+        Shell = shell
+        host = host
+        stack = stack
+        repoList = layout.repoList
+        branchesBox = layout.branchesBox
+        statusLabel = layout.statusLabel
+        commitList = layout.commitList
+        workingBadge = layout.workingBadge
+        fileListBox = layout.fileListBox
+        conflictBanner = layout.conflictBanner
+        diff = diff
+        commitRevealer = composer.revealer
+        commitMessage = composer.message
+    }
+    const key = window.key()
+    gitWindows.Edit(fn(&windows col.Map<gitWindowState>) void capture(key) { windows.Set(key, newGitWindowState()) })
+    discard shell.Window.OnDestroy(fn() void capture($key) { forgetGitWindow(key) })
+
+    window.setupActions()
+    window.setupToolbar()
+    discard layout.repoList.OnRowSelected(fn(row sit.ListBoxRow) void capture(window) {
+        if row.IsAlive() { window.repoSelected(row.GetIndex()) }
+    })
+    discard layout.commitList.OnRowActivated(fn(row sit.ListBoxRow) void capture(window) { window.commitActivated(row) })
+    discard layout.workingButton.OnClicked(fn() void capture(window) { window.showWorkingChanges(fn() void {}) })
+    discard composer.stageAll.OnClicked(fn() void capture(window) { window.stageAll() })
+    discard composer.commit.OnClicked(fn() void capture(window) { window.commitStaged() })
+
+    const welcome = sinty.NewWelcomePage(
+        applicationId(),
+        tr("Git"),
+        tr("Branches, commits, diffs and conflicts across repositories.")
+    )
+    welcome.AddAction(
+        "folder-open",
+        "Open Repository",
+        "Pick a folder under Git version control\nto inspect its history and changes.",
+        fn() void capture(window) { window.ChooseRepository() }
+    )
+    discard stack.AddNamed(welcome.Root, "welcome")
+    discard stack.AddNamed(layout.root, "main")
+    stack.SetVisibleChildName("welcome")
+    shell.SetContent(stack)
+    window
+}
+
+fn newGitWindowState() gitWindowState {
+    gitWindowState {
+        repos = col.NewVec<sinty.GitRepo>()
+        current = .None
+        showsCommit = false
+        selectedCommit = ""
+        files = col.NewVec<DiffFileRef>()
+        commits = texts.NewList()
+        reloading = false
+        reloadAgain = false
+        afterReload = .None
+    }
+}
+
+fn forgetGitWindow(key String) void {
+    const gone = gitWindows.Edit(fn(&windows col.Map<gitWindowState>) Option<gitWindowState> capture(key) {
+        windows.Remove(key)
+    })
+    discard gone
+    repoButtons.Edit(fn(&buttons col.Map<col.Vec<sit.Button>>) void capture(key) { discard buttons.Remove(key) })
+}
+
+fn copyRepo(repo Option<sinty.GitRepo>) Option<sinty.GitRepo> {
+    match repo {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}

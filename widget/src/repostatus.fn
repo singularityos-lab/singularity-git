@@ -1,0 +1,266 @@
+package gitwidget
+
+import sinty
+import sinty.collections as col
+import sinty.i18n
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+fn tr(message String) String { i18n.TrIn("singularity-git", message) }
+
+fn sizes() col.Vec<sinty.WidgetSize> {
+    var list = col.NewVec<sinty.WidgetSize>()
+    list.Push(sinty.NewWidgetSize(2, 1))
+    list
+}
+
+/// Reads the folder kept for a widget, or nothing.
+fn savedFolder(config Option<sinty.Variant>) String {
+    const saved = config else { return "" }
+    if saved.Is("s") { saved.Text() } else { "" }
+}
+
+/// Offers the status of a repository to the overview.
+fn NewRepoStatusProvider() sinty.OverviewWidgetProvider {
+    sinty.NewOverviewWidgetProvider(
+        "git.repo-status",
+        "dev.sinty.git",
+        tr("Repository Status"),
+        "dev.sinty.git",
+        sizes(),
+        fn(instance String, size sinty.WidgetSize, $config Option<sinty.Variant>) sit.WidgetRef {
+            discard size
+            newRepoStatus(savedFolder(config), instance)
+        },
+        configureInstance,
+        fn(instance String) bool {
+            discard instance
+            true
+        }
+    )
+}
+
+/// The status git prints for a repository.
+struct RepoStatus {
+    Branch String
+    Upstream String
+    Ahead i32
+    Behind i32
+    Changes i32
+}
+
+/// Reads what "git status --porcelain=v2 --branch" prints.
+fn ParseRepoStatus(output String) RepoStatus {
+    var status = RepoStatus { Branch = "" Upstream = "" Ahead = 0 Behind = 0 Changes = 0 }
+    const lines = texts.Split(output, "\n")
+    var index = 0
+    while index < lines.Len() {
+        readStatusLine(lines.At(index), &status)
+        index += 1
+    }
+    status
+}
+
+fn rest(line String, start u64) String { gio.StrStrip(texts.Slice(line, start, text.ByteLen(line))) }
+
+fn readStatusLine(line String, &status RepoStatus) void {
+    if text.StartsWith(line, "# branch.head ") {
+        status.Branch = rest(line, 14)
+        return
+    }
+    if text.StartsWith(line, "# branch.upstream ") {
+        status.Upstream = rest(line, 18)
+        return
+    }
+    if text.StartsWith(line, "# branch.ab ") {
+        const parts = texts.Split(rest(line, 12), " ")
+        if parts.Len() != 2 return
+        status.Ahead = countAfterSign(parts.At(0))
+        status.Behind = countAfterSign(parts.At(1))
+        return
+    }
+    for kind in ["1 ", "2 ", "u ", "? "] {
+        if text.StartsWith(line, kind) { status.Changes += 1 }
+    }
+}
+
+fn countAfterSign(value String) i32 {
+    if text.IsEmpty(value) return 0
+    const count = i32.From(gio.AsciiStrtoll(texts.Slice(value, 1, text.ByteLen(value)), 10).Value) else { 0 }
+    count
+}
+
+fn counted(one String, many String, count i32) String {
+    gio.StrdupPrintf(i18n.TrNIn("singularity-git", one, many, count), [gio.PrintfD(i64.From(count))])
+}
+
+/// Says how a branch stands against its upstream.
+fn SyncText(status RepoStatus) String {
+    if status.Upstream == "" return tr("No upstream branch")
+    if status.Ahead == 0 && status.Behind == 0 {
+        return gio.StrdupPrintf(tr("Up to date with %s"), [gio.PrintfS(status.Upstream)])
+    }
+    if status.Behind == 0 return counted("%d commit to push", "%d commits to push", status.Ahead)
+    if status.Ahead == 0 return counted("%d commit to pull", "%d commits to pull", status.Behind)
+    gio.StrdupPrintf(tr("%d to push, %d to pull"), [
+        gio.PrintfD(i64.From(status.Ahead)),
+        gio.PrintfD(i64.From(status.Behind))
+    ])
+}
+
+struct repoView {
+    root sit.Box
+    branch sit.Label
+    changes sit.Label
+    sync sit.Label
+}
+
+@threadlocal
+var loading col.Map<bool> = col.NewMap<bool>()
+
+fn newLine(class String) sit.Label {
+    const label = sit.NewLabel("")
+    label.SetXalign(0.0)
+    label.SetEllipsize(.End)
+    if class != "" { label.AddCssClass(class) }
+    label
+}
+
+fn newRepoStatus(folder String, instance String) sit.WidgetRef {
+    const root = sit.NewBox(.Vertical, 0)
+    root.AddCssClass("overview-widget-card")
+    root.AddCssClass("overview-git")
+    root.SetHexpand(true)
+    root.SetVexpand(true)
+    root.SetOverflow(.Hidden)
+
+    const row = sit.NewBox(.Horizontal, 12)
+    row.SetMarginStart(12)
+    row.SetMarginEnd(12)
+    const icon = sit.NewImageFromIconName("dev.sinty.git")
+    icon.SetPixelSize(48)
+    icon.SetValign(.Center)
+    row.Append(icon)
+
+    const lines = sit.NewBox(.Vertical, 2)
+    lines.SetValign(.Center)
+    lines.SetHexpand(true)
+    const name = newLine("title-4")
+    const branch = newLine("caption")
+    branch.AddCssClass("dim-label")
+    const changes = newLine("")
+    const sync = newLine("caption")
+    sync.AddCssClass("dim-label")
+    lines.Append(name)
+    lines.Append(branch)
+    lines.Append(changes)
+    lines.Append(sync)
+    row.Append(lines)
+
+    const button = sit.NewButton()
+    button.SetHasFrame(false)
+    button.AddCssClass("flat")
+    button.SetHexpand(true)
+    button.SetVexpand(true)
+    button.SetChild(row)
+    button.SetTooltipText(if folder != "" { text.Copy(folder) } else { tr("Choose a repository") })
+    const opened = text.Copy(folder)
+    const asked = text.Copy(instance)
+    discard button.OnClicked(fn() void capture($opened, $asked) {
+        if opened == "" {
+            configureInstance(asked)
+            return
+        }
+        openRepository(opened)
+    })
+    root.Append(button)
+
+    if folder == "" {
+        name.SetLabel(tr("Repository Status"))
+        changes.SetLabel(tr("Choose a repository"))
+        sync.SetVisible(false)
+        return root.AsWidget()
+    }
+    name.SetLabel(gio.PathBasename(folder))
+    keepFresh(repoView { root = root branch = branch changes = changes sync = sync }, folder)
+    root.AsWidget()
+}
+
+/// Reads the status now, each time the widget appears and every 30 seconds while it is shown.
+fn keepFresh(card repoView, folder String) void {
+    const first = text.Copy(folder)
+    const later = text.Copy(folder)
+    refresh(card, folder)
+    const timer = sit.AddTimeout(sit.PriorityDefault(), 30000, fn() bool capture(card, $first) {
+        if card.root.GetMapped() { refresh(card, first) }
+        true
+    })
+    discard card.root.OnMap(fn() void capture(card, $later) { refresh(card, later) })
+    discard card.root.OnDestroy(fn() void capture(timer) { discard sit.RemoveSource(timer) })
+}
+
+fn openRepository(folder String) void {
+    const app = gio.NewDesktopAppInfo("dev.sinty.git.desktop") else { return }
+    const display = sit.DisplayGetDefault() else { return }
+    var uris = col.NewVec<String>()
+    uris.Push(gio.LocalFileUri(folder))
+    match app.LaunchUris(uris, display.GetAppLaunchContext()) {
+        Ok(_): {}
+        Err(problem): { gio.Warning("singularity-git", "Git widget: " + problem.Message) }
+    }
+}
+
+fn statusOutput(folder String) Option<String> {
+    var command = texts.NewList()
+    for word in ["git", "-C"] { command.Append(word) }
+    command.Append(folder)
+    for word in ["status", "--porcelain=v2", "--branch"] { command.Append(word) }
+    const finished = sinty.RunCommand(command, sinty.CommandFlagsCapture()) else { return .None }
+    if finished.Succeeded { .Some(text.Copy(finished.Output)) } else { .None }
+}
+
+fn setLoading(key String, value bool) bool {
+    loading.Edit(fn(&all col.Map<bool>) bool capture(key, value) {
+        var before = false
+        discard all.Visit(key, fn(busy bool) void capture(&before) { before = busy })
+        if value {
+            all.Set(key, true)
+        } else {
+            discard all.Remove(key)
+        }
+        before
+    })
+}
+
+fn refresh(card repoView, folder String) void {
+    const key = sinty.WidgetKey(card.root)
+    if setLoading(key, true) return
+    const read = text.Copy(folder)
+    discard sinty.RunWithResult<Option<String>>(
+        fn() Option<String> capture($read) { statusOutput(read) },
+        fn(output Option<String>) void capture(card, $key) {
+            discard setLoading(key, false)
+            if card.root.IsAlive() { showStatus(card, output) }
+        }
+    )
+}
+
+fn showStatus(card repoView, output Option<String>) void {
+    const printed = output else {
+        card.branch.SetLabel("")
+        card.changes.SetLabel(tr("Not a Git repository"))
+        card.sync.SetVisible(false)
+        return
+    }
+    const status = ParseRepoStatus(printed)
+    card.branch.SetLabel(if status.Branch == "(detached)" { tr("Detached HEAD") } else { status.Branch + "" })
+    card.changes.SetLabel(if status.Changes == 0 {
+        tr("No uncommitted changes")
+    } else {
+        counted("%d uncommitted change", "%d uncommitted changes", status.Changes)
+    })
+    card.sync.SetVisible(true)
+    card.sync.SetLabel(SyncText(status))
+}

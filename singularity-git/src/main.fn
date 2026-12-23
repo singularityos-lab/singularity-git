@@ -1,0 +1,16 @@
+package main
+
+import sinty
+import sinty.i18n
+import std.path
+import std.process
+
+fn localeDirectory() String {
+    const executable = process.Executable() else { return "/usr/share/locale" }
+    path.Parent(path.Parent(executable)) + "/share/locale"
+}
+
+fn main(args [String]) i32 {
+    i18n.SetLocale(domainName(), localeDirectory())
+    sinty.RunApp<gitApp>(applicationId(), domainName(), tr("Git"), true, args, newGitApp)
+}

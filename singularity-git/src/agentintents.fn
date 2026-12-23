@@ -1,0 +1,561 @@
+package main
+
+import std.json
+import sinty
+import sinty.collections as col
+import sinty.json as jsonwriter
+import sit.gio as gio
+import std.format
+import std.text
+import texts
+
+struct gitRequest {
+    call sinty.AgentCall
+    folder String
+    limit i64
+    revision String
+    file String
+    commit String
+    staged bool
+    files texts.List
+    all bool
+    unstage bool
+    message String
+    branch String
+    create bool
+    operation String
+
+    fn fail(self, failure sinty.IntentFailure, message String) void { sinty.FailIntent(self.call, failure, message) }
+
+    fn failGit(self, result sinty.GitResult) void {
+        var detail = gio.StrStrip(result.StderrText)
+        if detail == "" { detail = gio.StrStrip(result.StdoutText) }
+        if detail == "" { detail = "exit code " + format.I32(result.ExitCode) }
+        self.fail(.Failed, "git failed: " + detail)
+    }
+
+    fn reply(self, written jsonwriter.Writer) void { sinty.ReplyIntent(self.call, written.Text()) }
+
+    fn replyStatus(self, repo sinty.GitRepo) void {
+        const call = sinty.KeepAgentCall(self.call)
+        const top = text.Copy(repo.Path)
+        repo.Status(fn(status sinty.GitStatusReport) void capture($call, $top) {
+            sinty.ReplyIntent(call, statusJson(top, status))
+        })
+    }
+
+    /// Answers with the status after an operation, or with its failure.
+    fn statusAfter(self, repo sinty.GitRepo) fn(sinty.GitResult) void {
+        const request = copyRequest(self)
+        const source = repo.Clone()
+        fn(result sinty.GitResult) void capture($request, $source) {
+            if !result.Ok {
+                request.failGit(result)
+                return
+            }
+            request.replyStatus(source)
+        }
+    }
+}
+
+fn copyFileNames(names texts.List) texts.List {
+    var copy = texts.NewList()
+    var index = 0
+    while index < names.Len() {
+        copy.Append(names.At(index))
+        index += 1
+    }
+    copy
+}
+
+fn copyRequest(request gitRequest) gitRequest {
+    gitRequest {
+        call = sinty.KeepAgentCall(request.call)
+        folder = text.Copy(request.folder)
+        limit = request.limit
+        revision = text.Copy(request.revision)
+        file = text.Copy(request.file)
+        commit = text.Copy(request.commit)
+        staged = request.staged
+        files = copyFileNames(request.files)
+        all = request.all
+        unstage = request.unstage
+        message = text.Copy(request.message)
+        branch = text.Copy(request.branch)
+        create = request.create
+        operation = text.Copy(request.operation)
+    }
+}
+
+fn newRequest(call sinty.AgentCall) gitRequest {
+    var arguments = sinty.AgentArguments(call)
+    gitRequest {
+        call = sinty.KeepAgentCall(call)
+        folder = sinty.AgentText(&arguments, "path")
+        limit = sinty.AgentNumber(&arguments, "limit", 30, 1, 400)
+        revision = sinty.AgentText(&arguments, "revision")
+        file = sinty.AgentText(&arguments, "file")
+        commit = sinty.AgentText(&arguments, "commit")
+        staged = sinty.AgentBool(&arguments, "staged")
+        files = requestedFiles(&arguments)
+        all = sinty.AgentBool(&arguments, "all")
+        unstage = sinty.AgentBool(&arguments, "unstage")
+        message = gio.StrStrip(sinty.AgentText(&arguments, "message"))
+        branch = gio.StrStrip(sinty.AgentText(&arguments, "branch"))
+        create = sinty.AgentBool(&arguments, "create")
+        operation = sinty.AgentText(&arguments, "operation")
+    }
+}
+
+fn requestedFiles(&arguments json.Object) texts.List {
+    var files = texts.NewList()
+    const found = jsonwriter.TakeArray(&arguments, "files") else { return files }
+    var values = $found
+    while true {
+        const value = values.PopFront() else { break }
+        match jsonwriter.TextOf(value) {
+            Some(name): { files.Append($name) }
+            None: {}
+        }
+    }
+    files
+}
+
+fn stateName(state sinty.GitFileState) String {
+    match state {
+        Untracked: "untracked"
+        Modified: "modified"
+        Added: "added"
+        Deleted: "deleted"
+        Renamed: "renamed"
+        Conflicted: "conflicted"
+        TypeChange: "type-changed"
+    }
+}
+
+fn addText(&writer jsonwriter.Writer, name String, value String) void {
+    writer.SetMemberName(name)
+    writer.AddStringValue(value)
+}
+
+fn addNumber(&writer jsonwriter.Writer, name String, value i32) void {
+    writer.SetMemberName(name)
+    writer.AddIntValue(i64.From(value))
+}
+
+fn addFlag(&writer jsonwriter.Writer, name String, value bool) void {
+    writer.SetMemberName(name)
+    writer.AddBooleanValue(value)
+}
+
+fn addChanges(&writer jsonwriter.Writer, name String, files col.Vec<sinty.GitFileChange>) void {
+    writer.SetMemberName(name)
+    writer.BeginArray()
+    files.Each(fn(_ i32, file sinty.GitFileChange) void capture(&writer) {
+        writer.BeginObject()
+        addText(&writer, "file", file.Path)
+        addText(&writer, "state", stateName(file.State))
+        if file.OrigPath != "" { addText(&writer, "from", file.OrigPath) }
+        writer.EndObject()
+    })
+    writer.EndArray()
+}
+
+fn statusJson(top String, status sinty.GitStatusReport) String {
+    var writer = jsonwriter.NewWriter(false)
+    writer.BeginObject()
+    addText(&writer, "repository", top)
+    addText(&writer, "branch", status.Branch)
+    addNumber(&writer, "ahead", status.Ahead)
+    addNumber(&writer, "behind", status.Behind)
+    addChanges(&writer, "staged", status.Staged)
+    addChanges(&writer, "unstaged", status.Unstaged)
+    addChanges(&writer, "untracked", status.Untracked)
+    addChanges(&writer, "conflicts", status.Conflicts)
+    writer.EndObject()
+    writer.Text()
+}
+
+/// Finds the repository a request names, opening it when needed, and shows it.
+fn resolveRepo(host sinty.AppHost, request gitRequest) void {
+    const window = shownWindow(host)
+    if request.folder == "" {
+        const current = window.CurrentRepo() else {
+            request.fail(.NotFound, "no repository is open; give a path")
+            return
+        }
+        answerIntent(request, current)
+        return
+    }
+    if !sinty.IsFolder(request.folder) {
+        request.fail(.NotFound, request.folder + " is not a folder")
+        return
+    }
+    const kept = copyRequest(request)
+    sinty.DiscoverGitRepo(request.folder, fn(found Option<String>) void capture(window, $kept) {
+        const top = match found {
+            Some(place): text.Copy(place)
+            None: {
+                kept.fail(.NotFound, kept.folder + " is not inside a Git repository")
+                return
+            }
+        }
+        match window.FindRepo(top) {
+            Some(repo): {
+                window.ShowRepo(repo)
+                answerIntent(kept, repo)
+                return
+            }
+            None: {}
+        }
+        const place = text.Copy(top)
+        window.OpenRepoAt(top, fn() void capture(window, $kept, $place) {
+            const repo = window.FindRepo(place) else {
+                kept.fail(.Failed, place + " could not be opened")
+                return
+            }
+            window.ShowRepo(repo)
+            answerIntent(kept, repo)
+        })
+    })
+}
+
+fn listRepositories(host sinty.AppHost, call sinty.AgentCall) void {
+    const window = shownWindow(host)
+    var writer = jsonwriter.NewWriter(false)
+    writer.BeginObject()
+    writer.SetMemberName("repositories")
+    writer.BeginArray()
+    window.OpenRepos().Each(fn(_ i32, repo sinty.GitRepo) void capture(&writer) { writer.AddStringValue(repo.Path) })
+    writer.EndArray()
+    var shown = ""
+    match window.CurrentRepo() {
+        Some(repo): { shown = text.Copy(repo.Path) }
+        None: {}
+    }
+    addText(&writer, "current", shown)
+    writer.EndObject()
+    sinty.ReplyIntent(call, writer.Text())
+}
+
+fn answerLog(request gitRequest, repo sinty.GitRepo) void {
+    const limit = i32.From(request.limit) else { 30 }
+    const revision = if request.revision != "" { text.Copy(request.revision) } else { "HEAD" }
+    const kept = copyRequest(request)
+    const top = text.Copy(repo.Path)
+    repo.Log(limit, revision, fn(commits col.Vec<sinty.CommitInfo>) void capture($kept, $top) {
+        var writer = jsonwriter.NewWriter(false)
+        writer.BeginObject()
+        addText(&writer, "repository", top)
+        writer.SetMemberName("commits")
+        writer.BeginArray()
+        commits.Each(fn(_ i32, commit sinty.CommitInfo) void capture(&writer) { addCommit(&writer, commit) })
+        writer.EndArray()
+        writer.EndObject()
+        kept.reply(writer)
+    })
+}
+
+fn addCommit(&writer jsonwriter.Writer, commit sinty.CommitInfo) void {
+    writer.BeginObject()
+    addText(&writer, "hash", commit.ShortHash)
+    addText(&writer, "subject", commit.Subject)
+    addText(&writer, "author", commit.AuthorName)
+    addText(&writer, "date", commit.DateIso)
+    writer.SetMemberName("refs")
+    writer.BeginArray()
+    var index = 0
+    while index < commit.Refs.Len() {
+        writer.AddStringValue(commit.Refs.At(index))
+        index += 1
+    }
+    writer.EndArray()
+    writer.EndObject()
+}
+
+fn answerBranches(request gitRequest, repo sinty.GitRepo) void {
+    const kept = copyRequest(request)
+    const top = text.Copy(repo.Path)
+    repo.Branches(fn(branches col.Vec<sinty.BranchInfo>) void capture($kept, $top) {
+        var writer = jsonwriter.NewWriter(false)
+        writer.BeginObject()
+        addText(&writer, "repository", top)
+        writer.SetMemberName("branches")
+        writer.BeginArray()
+        branches.Each(fn(_ i32, branch sinty.BranchInfo) void capture(&writer) {
+            writer.BeginObject()
+            addText(&writer, "name", branch.Name)
+            addFlag(&writer, "remote", branch.IsRemote)
+            addFlag(&writer, "current", branch.IsCurrent)
+            if branch.Upstream != "" { addText(&writer, "upstream", branch.Upstream) }
+            addNumber(&writer, "ahead", branch.Ahead)
+            addNumber(&writer, "behind", branch.Behind)
+            writer.EndObject()
+        })
+        writer.EndArray()
+        writer.EndObject()
+        kept.reply(writer)
+    })
+}
+
+fn replyDiff(request gitRequest, diff String) void {
+    var size u64 = 65536
+    const cut = text.ByteLen(diff) > size
+    if cut {
+        while size > 0 && (texts.ByteAt(diff, size) & 192) == 128 { size -= 1 }
+    }
+    var writer = jsonwriter.NewWriter(false)
+    writer.BeginObject()
+    addText(&writer, "diff", if cut { texts.Slice(diff, 0, size) } else { text.Copy(diff) })
+    addFlag(&writer, "truncated", cut)
+    writer.EndObject()
+    request.reply(writer)
+}
+
+fn answerDiff(request gitRequest, repo sinty.GitRepo) void {
+    const kept = copyRequest(request)
+    if request.commit != "" {
+        repo.DiffCommit(request.commit, request.file, fn(diff String) void capture($kept) { replyDiff(kept, diff) })
+        return
+    }
+    if request.file == "" {
+        request.fail(.InvalidArgument, "give a file, or a commit")
+        return
+    }
+    const source = repo.Clone()
+    repo.DiffWorking(request.file, request.staged, fn(diff String) void capture($kept, $source) {
+        if gio.StrStrip(diff) != "" || kept.staged {
+            replyDiff(kept, diff)
+            return
+        }
+        const asked = copyRequest(kept)
+        const reader = source.Clone()
+        const plain = text.Copy(diff)
+        source.IsTracked(kept.file, fn(tracked bool) void capture($asked, $reader, $plain) {
+            if tracked {
+                replyDiff(asked, plain)
+                return
+            }
+            const last = copyRequest(asked)
+            reader.DiffUntracked(asked.file, fn(added String) void capture($last) { replyDiff(last, added) })
+        })
+    })
+}
+
+fn answerStage(request gitRequest, repo sinty.GitRepo) void {
+    if !request.all && request.files.Len() == 0 {
+        request.fail(.InvalidArgument, "give files, or all")
+        return
+    }
+    if request.all && !request.unstage {
+        repo.StageAll(request.statusAfter(repo))
+        return
+    }
+    if request.all {
+        const finish = request.statusAfter(repo)
+        const source = repo.Clone()
+        repo.Run(["git", "reset", "-q"], fn(result sinty.GitResult) void capture($finish, $source) {
+            if result.Ok { source.EmitChanged() }
+            finish(result)
+        })
+        return
+    }
+    runEachFile(request, repo, 0)
+}
+
+fn answerDiscard(request gitRequest, repo sinty.GitRepo) void {
+    if request.files.Len() == 0 {
+        request.fail(.InvalidArgument, "give the files to discard")
+        return
+    }
+    runEachFile(request, repo, 0)
+}
+
+/// Runs an operation on the files of a request one after the other and answers with the status.
+fn runEachFile(
+    request gitRequest,
+    repo sinty.GitRepo,
+    index i32
+) void {
+    if index >= request.files.Len() {
+        request.replyStatus(repo)
+        return
+    }
+    const kept = copyRequest(request)
+    const source = repo.Clone()
+    const operation = fileOperation(request)
+    operation(repo, request.files.At(index), fn(result sinty.GitResult) void capture($kept, $source, index) {
+        if !result.Ok {
+            kept.failGit(result)
+            return
+        }
+        runEachFile(kept, source, index + 1)
+    })
+}
+
+fn fileOperation(request gitRequest) fn(sinty.GitRepo, String, $fn(sinty.GitResult) void) void {
+    if request.call.Intent == "git_discard" return discardFile
+    if request.unstage return unstageFile
+    stageFile
+}
+
+fn answerCommit(request gitRequest, repo sinty.GitRepo) void {
+    if request.message == "" {
+        request.fail(.InvalidArgument, "a commit message is required")
+        return
+    }
+    const kept = copyRequest(request)
+    const source = repo.Clone()
+    const finish = fn(result sinty.GitResult) void capture($kept, $source) {
+        if !result.Ok {
+            kept.failGit(result)
+            return
+        }
+        replyHead(kept, source)
+    }
+    if request.all {
+        repo.CommitAll(request.message, $finish)
+        return
+    }
+    repo.Commit(request.message, $finish)
+}
+
+fn replyHead(request gitRequest, repo sinty.GitRepo) void {
+    const kept = copyRequest(request)
+    const top = text.Copy(repo.Path)
+    repo.Log(1, "HEAD", fn(commits col.Vec<sinty.CommitInfo>) void capture($kept, $top) {
+        var writer = jsonwriter.NewWriter(false)
+        writer.BeginObject()
+        addText(&writer, "repository", top)
+        if commits.Len() > 0 {
+            const head = col.At<sinty.CommitInfo>(commits, 0)
+            addText(&writer, "hash", head.ShortHash)
+            addText(&writer, "subject", head.Subject)
+        }
+        writer.EndObject()
+        kept.reply(writer)
+    })
+}
+
+fn answerCheckout(request gitRequest, repo sinty.GitRepo) void {
+    if request.branch == "" {
+        request.fail(.InvalidArgument, "a branch is required")
+        return
+    }
+    if request.create {
+        repo.CreateBranch(request.branch, true, request.statusAfter(repo))
+        return
+    }
+    repo.Checkout(request.branch, request.statusAfter(repo))
+}
+
+fn answerRemote(request gitRequest, repo sinty.GitRepo) void {
+    if request.operation == "fetch" {
+        repo.Fetch(request.statusAfter(repo))
+        return
+    }
+    if request.operation == "pull" {
+        repo.Pull(request.statusAfter(repo))
+        return
+    }
+    if request.operation == "push" {
+        repo.Push(request.statusAfter(repo))
+        return
+    }
+    request.fail(.InvalidArgument, "unknown operation " + request.operation)
+}
+
+fn answerIntent(request gitRequest, repo sinty.GitRepo) void {
+    const name = text.Copy(request.call.Intent)
+    if name == "git_status" {
+        request.replyStatus(repo)
+        return
+    }
+    if name == "git_log" {
+        answerLog(request, repo)
+        return
+    }
+    if name == "git_branches" {
+        answerBranches(request, repo)
+        return
+    }
+    if name == "git_diff" {
+        answerDiff(request, repo)
+        return
+    }
+    if name == "git_stage" {
+        answerStage(request, repo)
+        return
+    }
+    if name == "git_discard" {
+        answerDiscard(request, repo)
+        return
+    }
+    if name == "git_commit" {
+        answerCommit(request, repo)
+        return
+    }
+    if name == "git_checkout" {
+        answerCheckout(request, repo)
+        return
+    }
+    answerRemote(request, repo)
+}
+
+fn intentSchema(extra String, required String) String {
+    const folder = "\"path\":{\"type\":\"string\",\"description\":\"A folder inside the repository. " +
+        "Without it the repository shown in the window is used.\"}"
+    const more = if extra != "" { "," + extra } else { "" }
+    const needed = if required != "" { ",\"required\":[" + required + "]" } else { "" }
+    "{\"type\":\"object\",\"properties\":{" + folder + more + "}" + needed + "}"
+}
+
+fn addRepoIntent(
+    host sinty.AppHost,
+    name String,
+    description String,
+    schema String,
+    risk sinty.IntentRisk
+) void {
+    host.AddIntent(name, description, schema, risk, fn(call sinty.AgentCall) void capture(host) {
+        resolveRepo(host, newRequest(call))
+    })
+}
+
+/// Offers the repositories to the system agent.
+fn installIntents(host sinty.AppHost) void {
+    host.AddIntent(
+        "git_repositories",
+        "List the repositories open in the window and the one shown.",
+        "{\"type\":\"object\",\"properties\":{}}",
+        .Read,
+        fn(call sinty.AgentCall) void capture(host) { listRepositories(host, call) }
+    )
+    addRepoIntent(host, "git_status", "Read the branch, how far it is ahead or behind its upstream, and the staged, " +
+        "unstaged, untracked and conflicted files. Opens the repository when a path is given.",
+        intentSchema("", ""), .Read)
+    addRepoIntent(host, "git_log", "List the latest commits of the current branch or of a revision.",
+        intentSchema("\"limit\":{\"type\":\"integer\"},\"revision\":{\"type\":\"string\"}", ""), .Read)
+    addRepoIntent(host, "git_branches", "List local and remote branches with their upstream.",
+        intentSchema("", ""), .Read)
+    addRepoIntent(host, "git_diff", "Read the changes of a file in the working tree (or staged), or of a commit.",
+        intentSchema("\"file\":{\"type\":\"string\"},\"staged\":{\"type\":\"boolean\"},\"commit\":{\"type\":\"string\"}", ""),
+        .Read)
+    addRepoIntent(host, "git_stage", "Stage files for the next commit, or unstage them. all covers every change.",
+        intentSchema("\"files\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"all\":{\"type\":\"boolean\"}," +
+            "\"unstage\":{\"type\":\"boolean\"}", ""),
+        .Undoable)
+    addRepoIntent(host, "git_discard",
+        "Throw away the unstaged changes of files, restoring them as they were committed.",
+        intentSchema("\"files\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}", "\"files\""),
+        .Irreversible)
+    addRepoIntent(host, "git_commit", "Commit the staged changes with a message; with all, stage every change first.",
+        intentSchema("\"message\":{\"type\":\"string\"},\"all\":{\"type\":\"boolean\"}", "\"message\""),
+        .Undoable)
+    addRepoIntent(host, "git_checkout", "Switch to a branch, or create it from the current commit and switch to it.",
+        intentSchema("\"branch\":{\"type\":\"string\"},\"create\":{\"type\":\"boolean\"}", "\"branch\""),
+        .Undoable)
+    addRepoIntent(host, "git_remote", "Talk to the remote: fetch, pull (fast-forward only) or push the current branch.",
+        intentSchema("\"operation\":{\"type\":\"string\",\"enum\":[\"fetch\",\"pull\",\"push\"]}", "\"operation\""),
+        .Irreversible)
+}

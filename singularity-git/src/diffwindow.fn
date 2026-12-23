@@ -1,0 +1,464 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sit
+import sit.gio as gio
+import std.path
+import std.text
+import texts
+
+/// One changed file of a commit or of the working tree. Kind is "commit", "staged", "unstaged", "untracked" or "conflict".
+struct DiffFileRef implements col.Cloner<DiffFileRef> {
+    Path String
+    State sinty.GitFileState
+    Kind String
+
+    fn Clone(self) DiffFileRef { NewDiffFileRef(self.Path, self.State, self.Kind) }
+}
+
+fn NewDiffFileRef(name String, state sinty.GitFileState, kind String) DiffFileRef {
+    DiffFileRef { Path = text.Copy(name) State = state Kind = text.Copy(kind) }
+}
+
+fn copyFileRefs(files col.Vec<DiffFileRef>) col.Vec<DiffFileRef> {
+    var copy = col.NewVec<DiffFileRef>()
+    files.Each(fn(_ i32, file DiffFileRef) void capture(&copy) { copy.Push(file.Clone()) })
+    copy
+}
+
+/// Lists the changes of a working tree: conflicts, staged, unstaged and untracked files.
+fn workingFiles(status sinty.GitStatusReport) col.Vec<DiffFileRef> {
+    var files = col.NewVec<DiffFileRef>()
+    status.Conflicts.Each(fn(_ i32, file sinty.GitFileChange) void capture(&files) {
+        files.Push(NewDiffFileRef(file.Path, .Conflicted, "conflict"))
+    })
+    status.Staged.Each(fn(_ i32, file sinty.GitFileChange) void capture(&files) {
+        files.Push(NewDiffFileRef(file.Path, file.State, "staged"))
+    })
+    status.Unstaged.Each(fn(_ i32, file sinty.GitFileChange) void capture(&files) {
+        files.Push(NewDiffFileRef(file.Path, file.State, "unstaged"))
+    })
+    status.Untracked.Each(fn(_ i32, file sinty.GitFileChange) void capture(&files) {
+        files.Push(NewDiffFileRef(file.Path, .Untracked, "untracked"))
+    })
+    files
+}
+
+struct diffWindowState {
+    repo sinty.GitRepo
+    commit String
+    title String
+    files col.Vec<DiffFileRef>
+    rows col.Vec<i32>
+    selected Option<DiffFileRef>
+}
+
+@threadlocal
+var diffWindows col.Map<diffWindowState> = col.NewMap<diffWindowState>()
+
+@threadlocal
+var openDiffs col.Map<DiffWindow> = col.NewMap<DiffWindow>()
+
+/// A diff in its own window: the changed files on the left, the diff of the selected one on the right.
+struct DiffWindow {
+    Shell sinty.AppWindow
+    diff sinty.DiffView
+    fileList sit.ListBox
+    editButton sit.Button
+    stageButton sit.Button
+    unstageButton sit.Button
+    restoreButton sit.Button
+
+    fn key(self) String { sinty.WidgetKey(self.Shell.Window) }
+
+    fn handle(self) DiffWindow {
+        DiffWindow {
+            Shell = self.Shell
+            diff = self.diff
+            fileList = self.fileList
+            editButton = self.editButton
+            stageButton = self.stageButton
+            unstageButton = self.unstageButton
+            restoreButton = self.restoreButton
+        }
+    }
+
+    fn change(self, apply fn(&diffWindowState) void) void {
+        const key = self.key()
+        diffWindows.Edit(fn(&windows col.Map<diffWindowState>) void capture(key, apply) {
+            discard windows.Edit(key, apply)
+        })
+    }
+
+    fn repo(self) Option<sinty.GitRepo> {
+        var found Option<sinty.GitRepo> = .None
+        self.change(fn(&state diffWindowState) void capture(&found) { found = .Some(state.repo.Clone()) })
+        found
+    }
+
+    fn commit(self) String {
+        var hash = ""
+        self.change(fn(&state diffWindowState) void capture(&hash) { hash = text.Copy(state.commit) })
+        hash
+    }
+
+    fn selected(self) Option<DiffFileRef> {
+        var found Option<DiffFileRef> = .None
+        self.change(fn(&state diffWindowState) void capture(&found) {
+            found = copySelected(state.selected)
+        })
+        found
+    }
+
+    fn files(self) col.Vec<DiffFileRef> {
+        var found = col.NewVec<DiffFileRef>()
+        self.change(fn(&state diffWindowState) void capture(&found) { found = copyFileRefs(state.files) })
+        found
+    }
+
+    /// Returns what the window needs to open on another device.
+    fn SaveMigration(self) sinty.Variant {
+        var list = sinty.NewVariantBuilder("a(sis)")
+        self.files().Each(fn(_ i32, file DiffFileRef) void capture(&list) {
+            list.Add(sinty.VariantTuple3(
+                sinty.VariantText(file.Path),
+                sinty.VariantInt32(file.State.Code()),
+                sinty.VariantText(file.Kind)
+            ))
+        })
+        var top = ""
+        var title = ""
+        self.change(fn(&state diffWindowState) void capture(&top, &title) {
+            top = text.Copy(state.repo.Path)
+            title = text.Copy(state.title)
+        })
+        var data = sinty.NewVariantBuilder("(sssa(sis))")
+        data.Add(sinty.VariantText(sinty.MigrationPortablePath(top)))
+        data.Add(sinty.VariantText(self.commit()))
+        data.Add(sinty.VariantText(title))
+        data.Add(list.End())
+        data.End()
+    }
+
+    fn populate(self) void {
+        const files = self.files()
+        const sections = self.commit() == ""
+        var rows = col.NewVec<i32>()
+        var kind = ""
+        var first Option<sit.ListBoxRow> = .None
+        var index = 0
+        while index < files.Len() {
+            const file = col.At<DiffFileRef>(files, index)
+            if sections && file.Kind != kind {
+                kind = text.Copy(file.Kind)
+                self.fileList.Append(newSectionHeader(sectionTitle(kind)))
+                rows.Push(-1)
+            }
+            const row = newDiffFileRow(file)
+            self.fileList.Append(row)
+            rows.Push(index)
+            match first {
+                Some(_): {}
+                None: { first = .Some(row) }
+            }
+            index += 1
+        }
+        self.change(fn(&state diffWindowState) void capture(rows) { state.rows = col.CloneInts(rows) })
+        match first {
+            Some(row): { self.fileList.SelectRow(row) }
+            None: { self.diff.ShowMessage("No changes.") }
+        }
+    }
+
+    fn rowChosen(self, row sit.ListBoxRow) void {
+        const at = row.GetIndex()
+        self.change(fn(&state diffWindowState) void capture(at) {
+            if at < 0 || at >= state.rows.Len() return
+            const index = col.IntAt(state.rows, at)
+            if index < 0 || index >= state.files.Len() return
+            state.selected = .Some(col.At<DiffFileRef>(state.files, index))
+        })
+        self.updateActions()
+        const file = self.selected() else { return }
+        const repo = self.repo() else { return }
+        const window = self.handle()
+        loadFileDiff(repo, self.commit(), file, fn(diff String) void capture(window) {
+            showFileDiff(window.diff, diff)
+        })
+    }
+
+    /// Shows the actions that make sense for the selected change; the files of a commit have none.
+    fn updateActions(self) void {
+        var kind = "commit"
+        match self.selected() {
+            Some(file): { kind = text.Copy(file.Kind) }
+            None: {}
+        }
+        self.editButton.SetVisible(kind != "commit")
+        self.stageButton.SetVisible(kind == "unstaged" || kind == "untracked" || kind == "conflict")
+        self.unstageButton.SetVisible(kind == "staged")
+        self.restoreButton.SetVisible(kind == "unstaged")
+        if kind == "conflict" { self.stageButton.SetTooltipText(tr("Mark resolved (stage)")) }
+        if kind == "unstaged" || kind == "untracked" { self.stageButton.SetTooltipText(tr("Stage")) }
+    }
+
+    fn act(self, run fn(sinty.GitRepo, String, $fn(sinty.GitResult) void) void) void {
+        const file = self.selected() else { return }
+        const repo = self.repo() else { return }
+        const window = self.handle()
+        const name = text.Copy(file.Path)
+        run(repo, file.Path, fn(result sinty.GitResult) void capture(window, $name) {
+            discard result
+            window.refreshFiles(name)
+        })
+    }
+
+    fn openSelected(self) void {
+        const file = self.selected() else { return }
+        const repo = self.repo() else { return }
+        openInEditor(repo.Path, file.Path)
+    }
+
+    /// Lists the working changes again after one of them moved, keeping the file selected when it is still there.
+    fn refreshFiles(self, kept String) void {
+        if self.commit() != "" return
+        const repo = self.repo() else { return }
+        const window = self.handle()
+        const name = text.Copy(kept)
+        repo.Status(fn(status sinty.GitStatusReport) void capture(window, $name) {
+            const files = workingFiles(status)
+            window.fileList.RemoveAll()
+            window.change(fn(&state diffWindowState) void capture(files) {
+                state.files = copyFileRefs(files)
+                state.selected = .None
+            })
+            window.populate()
+            window.selectPath(name)
+        })
+    }
+
+    fn selectPath(self, name String) void {
+        var found = -1
+        self.change(fn(&state diffWindowState) void capture(name, &found) {
+            var at = 0
+            while at < state.rows.Len() && found < 0 {
+                const index = col.IntAt(state.rows, at)
+                if index >= 0 && text.Equal(col.At<DiffFileRef>(state.files, index).Path, name) { found = at }
+                at += 1
+            }
+        })
+        if found < 0 return
+        match self.fileList.GetRowAtIndex(found) {
+            Some(row): { self.fileList.SelectRow(row) }
+            None: {}
+        }
+    }
+}
+
+/// Opens a diff window; an empty commit means the working changes.
+fn newDiffWindow(
+    host sinty.AppHost,
+    repo sinty.GitRepo,
+    commit String,
+    title String,
+    files col.Vec<DiffFileRef>
+) DiffWindow {
+    const shell = host.NewWindow(title, 1100, 760)
+    const paned = sit.NewPaned(.Horizontal)
+    paned.SetPosition(300)
+    paned.SetShrinkStartChild(false)
+
+    const left = sit.NewBox(.Vertical, 0)
+    left.SetSizeRequest(260, -1)
+    const header = sectionLabel(title)
+    header.SetEllipsize(.End)
+    header.SetMarginStart(10)
+    header.SetMarginTop(12)
+    left.Append(header)
+    const list = navigationList()
+    list.SetMarginStart(4)
+    list.SetMarginEnd(4)
+    left.Append(verticalScroll(list))
+    paned.SetStartChild(left)
+
+    const diff = sinty.NewDiffView()
+    paned.SetEndChild(diff.Root)
+
+    const key = sinty.WidgetKey(shell.Window)
+    const editor = shell.AddBubbleIcon("document-edit-symbolic", tr("Edit in editor"), diffAction(key, openSelectedDiff))
+    const stage = shell.AddBubbleIcon("list-add-symbolic", tr("Stage"), diffAction(key, stageSelectedDiff))
+    const unstage = shell.AddBubbleIcon("list-remove-symbolic", tr("Unstage"), diffAction(key, unstageSelectedDiff))
+    const restore = shell.AddBubbleIcon(
+        "edit-undo-symbolic",
+        tr("Restore (discard changes)"),
+        diffAction(key, restoreSelectedDiff)
+    )
+    shell.SetContent(paned)
+
+    const window = DiffWindow {
+        Shell = shell
+        diff = diff
+        fileList = list
+        editButton = editor
+        stageButton = stage
+        unstageButton = unstage
+        restoreButton = restore
+    }
+    diffWindows.Edit(fn(&windows col.Map<diffWindowState>) void capture(key, repo, commit, title, files) {
+        windows.Set(key, diffWindowState {
+            repo = repo.Clone()
+            commit = text.Copy(commit)
+            title = text.Copy(title)
+            files = copyFileRefs(files)
+            rows = col.NewVec<i32>()
+            selected = .None
+        })
+    })
+    openDiffs.Edit(fn(&windows col.Map<DiffWindow>) void capture(key, window) { windows.Set(key, window) })
+    discard shell.Window.OnDestroy(fn() void capture($key) { forgetDiffWindow(key) })
+    discard list.OnRowActivated(fn(row sit.ListBoxRow) void capture(window) { window.rowChosen(row) })
+    discard list.OnRowSelected(fn(row sit.ListBoxRow) void capture(window) {
+        if row.IsAlive() { window.rowChosen(row) }
+    })
+    window.updateActions()
+    window.populate()
+    window
+}
+
+fn diffAction(key String, $run fn(DiffWindow) void) fn() void {
+    const name = text.Copy(key)
+    fn() void capture($name, $run) {
+        const window = diffWindowNamed(name) else { return }
+        run(window)
+    }
+}
+
+fn openSelectedDiff(window DiffWindow) void { window.openSelected() }
+
+fn stageSelectedDiff(window DiffWindow) void { window.act(stageFile) }
+
+fn unstageSelectedDiff(window DiffWindow) void { window.act(unstageFile) }
+
+fn restoreSelectedDiff(window DiffWindow) void { window.act(discardFile) }
+
+fn forgetDiffWindow(key String) void {
+    openDiffs.Edit(fn(&windows col.Map<DiffWindow>) void capture(key) { discard windows.Remove(key) })
+    const gone = diffWindows.Edit(fn(&windows col.Map<diffWindowState>) Option<diffWindowState> capture(key) {
+        windows.Remove(key)
+    })
+    discard gone
+}
+
+fn diffWindowNamed(key String) Option<DiffWindow> {
+    var found Option<DiffWindow> = .None
+    openDiffs.With(fn(windows col.Map<DiffWindow>) void capture(key, &found) {
+        discard windows.Visit(key, fn(window DiffWindow) void capture(&found) { found = .Some(window) })
+    })
+    found
+}
+
+/// Returns the diff window a window belongs to.
+fn diffWindowOf(window sit.Window) Option<DiffWindow> { diffWindowNamed(sinty.WidgetKey(window)) }
+
+fn isDiffWindow(window sit.Window) bool {
+    const found = diffWindowOf(window) else { return false }
+    discard found
+    true
+}
+
+fn newSectionHeader(title String) sit.ListBoxRow {
+    const row = sit.NewListBoxRow()
+    row.SetSelectable(false)
+    row.SetActivatable(false)
+    const label = sectionLabel(title)
+    label.SetMarginStart(6)
+    label.SetMarginTop(10)
+    label.SetMarginBottom(2)
+    row.SetChild(label)
+    row
+}
+
+fn newDiffFileRow(file DiffFileRef) sit.ListBoxRow {
+    const row = sit.NewListBoxRow()
+    row.AddCssClass("git-file-row")
+    const line = sit.NewBox(.Horizontal, 6)
+    line.Append(stateLabel(file.State))
+    line.Append(expandingLabel(file.Path, .Middle))
+    row.SetChild(line)
+    row
+}
+
+fn sectionTitle(kind String) String {
+    if kind == "conflict" return "Conflicts"
+    if kind == "staged" return "Staged"
+    if kind == "unstaged" return "Changes"
+    if kind == "untracked" return "Untracked"
+    "Files"
+}
+
+fn stateLabel(state sinty.GitFileState) sit.Label {
+    const label = sit.NewLabel(stateLetter(state))
+    label.AddCssClass(stateCss(state))
+    label.SetWidthChars(1)
+    label
+}
+
+fn stateLetter(state sinty.GitFileState) String {
+    match state {
+        Modified: "M"
+        Added: "A"
+        Deleted: "D"
+        Renamed: "R"
+        Conflicted: "U"
+        Untracked: "?"
+        TypeChange: "•"
+    }
+}
+
+fn stateCss(state sinty.GitFileState) String {
+    match state {
+        Added: "git-state-A"
+        Deleted: "git-state-D"
+        Conflicted: "git-state-U"
+        Untracked: "git-state-untracked"
+        _: "git-state-M"
+    }
+}
+
+/// Reads the diff a file reference stands for.
+fn loadFileDiff(repo sinty.GitRepo, commit String, file DiffFileRef, $done fn(String) void) void {
+    if file.Kind == "commit" {
+        repo.DiffCommit(commit, file.Path, $done)
+        return
+    }
+    if file.Kind == "untracked" {
+        repo.DiffUntracked(file.Path, $done)
+        return
+    }
+    repo.DiffWorking(file.Path, file.Kind == "staged", $done)
+}
+
+fn showFileDiff(shown sinty.DiffView, diff String) void {
+    if gio.StrStrip(diff) == "" {
+        shown.ShowMessage("(no textual diff)")
+        return
+    }
+    shown.ShowDiff(diff)
+}
+
+/// Opens a file of a repository in the editor, or in the default application when the editor does not start.
+fn openInEditor(top String, name String) void {
+    const full = path.Join(top, name)
+    match gio.SpawnCommandLineAsync("/opt/local/bin/singularity-edit " + gio.ShellQuote(full)) {
+        Ok: {}
+        Err(_): { discard gio.AppInfoLaunchDefaultForUri(gio.LocalFileUri(full), gio.NewAppLaunchContext()) }
+    }
+}
+
+fn copySelected(file Option<DiffFileRef>) Option<DiffFileRef> {
+    match file {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}

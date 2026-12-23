@@ -8,19 +8,26 @@ Git frontend for the Singularity Desktop.
 
 ## Requirements
 
-- [Meson](https://mesonbuild.com/) >= 0.59
-- [Vala](https://vala.dev/) compiler
-- GTK4
-- libgee-0.8
-- gtksourceview-5
-- [libsingularity](https://github.com/singularityos-lab/libsingularity)
+- Foundation SDK 1.7.0
+- Meson and Ninja
+- SIT and libsingularity
 
-## Build & Install
+## Build and install
 
 ```sh
 meson setup build
 meson compile -C build
 meson install -C build
+```
+
+The Foundation workspace is at the repository root. Meson builds the
+`singularity-git` member by default. Distributors can pass an existing executable
+with `-Dfoundation_binary=/absolute/path/to/singularity-git`.
+
+## Tests
+
+```sh
+foundationc test widget --backend llvm
 ```
 
 ## License

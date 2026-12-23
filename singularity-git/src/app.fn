@@ -1,0 +1,237 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sit
+import sit.gio as gio
+import std.path
+import std.text
+import texts
+
+/// The application: one repository window and any number of diff windows.
+struct gitApp implements sinty.AppState<gitApp> {
+    host sinty.AppHost
+
+    fn Startup(&self, host sinty.AppHost) void {
+        sinty.LoadCssUnderTheme(gitStyle())
+        setupMenu(host)
+        installIntents(host)
+    }
+
+    fn CommandLine(&self, arguments texts.List, directory String) Option<sinty.StartupRequest> {
+        if launchesPlainly(arguments) return .Some(sinty.NewStartupRequest(.Activate, texts.NewList(), ""))
+        const window = ensureWindow(self.host)
+        const named = sinty.CommandLineRequest(arguments, directory)
+        match named {
+            Some(request): openFolders(window, request.Files())
+            None: {}
+        }
+        window.Shell.Present()
+        if arguments.Contains("--open-repository") { window.ChooseRepository() }
+        .None
+    }
+
+    fn BuildPlan(&self, $request sinty.StartupRequest) sinty.StartupPlan<gitApp> {
+        if sinty.IsServiceRequest(request) return sinty.ServicePlan<gitApp>("git-1")
+        const wanted = request.Clone()
+        sinty.SingleTaskPlan<gitApp>("git-1", "window", .Shell, fn(
+            &state gitApp,
+            context sinty.StartupContext
+        ) Result<void, sinty.StartupError> capture($wanted) {
+            serveRequest(state.host, wanted)
+            match currentWindow() {
+                Some(window): { context.SetWindow(.Some(window.Shell.Window)) }
+                None: {}
+            }
+            .Ok
+        })
+    }
+
+    fn HandleRequest(&self, $request sinty.StartupRequest) void {
+        serveRequest(self.host, request)
+    }
+
+    fn SaveModel(&self) sinty.Variant {
+        var model = sinty.NewVariantBuilder("a{sv}")
+        model.End()
+    }
+
+    fn RestoreModel(&self, model sinty.Variant) Result<void, sinty.MigrationError> {
+        discard model
+        .Ok
+    }
+
+    fn WindowKind(&self, window sit.Window) String {
+        if isGitWindow(window) return "git"
+        if isDiffWindow(window) return "diff"
+        ""
+    }
+
+    fn SaveWindow(&self, window sit.Window) sinty.Variant {
+        match diffWindowOf(window) {
+            Some(diff): { return diff.SaveMigration() }
+            None: {}
+        }
+        const shown = currentWindow() else { return self.SaveModel() }
+        shown.SaveMigration()
+    }
+
+    fn RebuildWindow(&self, kind String, data sinty.Variant) Option<sit.Window> {
+        if kind == "diff" return rebuildDiffWindow(self.host, data)
+        if kind != "git" return .None
+        match currentWindow() {
+            Some(shown): { shown.Shell.Destroy() }
+            None: {}
+        }
+        const window = ensureWindow(self.host)
+        window.RestoreMigration(data)
+        .Some(window.Shell.Window)
+    }
+
+    fn WaitForWindow(&self, window sit.Window, code u64) bool {
+        if !isGitWindow(window) return false
+        const shown = currentWindow() else { return false }
+        const emitter = self.host.Emitter()
+        shown.AfterReload(fn() void capture(emitter, code) { emitter.Emit(code) })
+    }
+}
+
+fn newGitApp(host sinty.AppHost) gitApp { gitApp { host = host } }
+
+@threadlocal
+var mainWindow Option<GitWindow> = .None
+
+/// Returns the repository window when it is open.
+fn currentWindow() Option<GitWindow> {
+    mainWindow.With(fn(window Option<GitWindow>) Option<GitWindow> { window })
+}
+
+fn windowHasKey(window Option<GitWindow>, key String) bool {
+    match window {
+        Some(shown): text.Equal(shown.key(), key)
+        None: false
+    }
+}
+
+/// Returns the repository window, opening it when there is none.
+fn ensureWindow(host sinty.AppHost) GitWindow {
+    match currentWindow() {
+        Some(window): { return window }
+        None: {}
+    }
+    const made = newGitWindow(host)
+    mainWindow.Edit(fn(&window Option<GitWindow>) void capture(made) { window = .Some(made) })
+    const key = sinty.WidgetKey(made.Shell.Window)
+    discard made.Shell.Window.OnDestroy(fn() void capture($key) {
+        const current = mainWindow.With(fn(window Option<GitWindow>) bool capture(key) { windowHasKey(window, key) })
+        if current { mainWindow.Edit(fn(&window Option<GitWindow>) void { window = .None }) }
+    })
+    made
+}
+
+/// Shows the repository window and returns it.
+fn shownWindow(host sinty.AppHost) GitWindow {
+    const window = ensureWindow(host)
+    window.Shell.Present()
+    window
+}
+
+fn isGitWindow(window sit.Window) bool {
+    const shown = currentWindow() else { return false }
+    shown.key() == sinty.WidgetKey(window)
+}
+
+fn serveRequest(host sinty.AppHost, request sinty.StartupRequest) void {
+    const window = ensureWindow(host)
+    if sinty.IsOpenRequest(request) { openFolders(window, request.Files()) }
+    window.Shell.Present()
+}
+
+fn openFolders(window GitWindow, uris texts.List) void {
+    var index = 0
+    while index < uris.Len() {
+        const uri = uris.At(index)
+        index += 1
+        const folder = gio.FileUriPath(uri) else { continue }
+        window.OpenRepoAt(folder, fn() void {})
+    }
+}
+
+fn launchesPlainly(arguments texts.List) bool {
+    if arguments.Contains("--open-repository") return false
+    var index = 1
+    while index < arguments.Len() {
+        if !text.StartsWith(arguments.At(index), "--") return false
+        index += 1
+    }
+    true
+}
+
+/// Rebuilds a diff window moved from another device, when its repository is here too.
+fn rebuildDiffWindow(host sinty.AppHost, data sinty.Variant) Option<sit.Window> {
+    const top = sinty.MigrationLocalPath(data.At(0).Text())
+    if !sinty.FileExists(path.Join(top, ".git")) return .None
+    var known Option<sinty.GitRepo> = .None
+    match currentWindow() {
+        Some(window): { known = window.FindRepo(top) }
+        None: {}
+    }
+    const repo = known else { sinty.NewGitRepo(top) }
+    var files = col.NewVec<DiffFileRef>()
+    const saved = data.At(3)
+    var index = 0
+    while index < saved.Len() {
+        const entry = saved.At(index)
+        files.Push(NewDiffFileRef(entry.At(0).Text(), sinty.GitFileStateOf(entry.At(1).Int32()), entry.At(2).Text()))
+        index += 1
+    }
+    const window = newDiffWindow(host, repo, data.At(1).Text(), data.At(2).Text(), files)
+    .Some(window.Shell.Window)
+}
+
+fn setupMenu(host sinty.AppHost) void {
+    const menu = sit.NewMenu()
+
+    const file = sit.NewMenu()
+    file.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(tr("Open Repository…"), "win.open-repo"),
+        sinty.NewMenuLine(tr("Close Repository"), "win.close-repo")
+    ]))
+    file.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(tr("Close Window"), "win.close"),
+        sinty.NewMenuLine(tr("Quit"), "app.quit")
+    ]))
+    menu.AppendSubmenu(.Some(tr("File")), file)
+
+    menu.AppendSubmenu(.Some(tr("Edit")), sinty.MenuOf([sinty.NewMenuLine(tr("Settings"), "app.settings")]))
+
+    const shown = sit.NewMenu()
+    shown.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(tr("Working Changes"), "win.show-working"),
+        sinty.NewMenuLine(tr("Open Diff in New Window"), "win.detach-diff")
+    ]))
+    shown.AppendSection(.None, sinty.MenuOf([sinty.NewMenuLine(tr("Refresh"), "win.refresh")]))
+    menu.AppendSubmenu(.Some(tr("View")), shown)
+
+    const repository = sit.NewMenu()
+    repository.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(tr("Fetch"), "win.fetch"),
+        sinty.NewMenuLine(tr("Pull"), "win.pull"),
+        sinty.NewMenuLine(tr("Push"), "win.push")
+    ]))
+    repository.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(tr("Stage All"), "win.stage-all"),
+        sinty.NewMenuLine(tr("Commit"), "win.commit")
+    ]))
+    repository.AppendSection(.None, sinty.MenuOf([sinty.NewMenuLine(tr("New Branch…"), "win.new-branch")]))
+    menu.AppendSubmenu(.Some(tr("Repository")), repository)
+
+    const application = host.Application
+    application.SetMenubar(menu)
+    discard host.AddCommand("settings", fn() void { discard sinty.OpenAppSettings(applicationId()) })
+    application.SetAccels("win.open-repo", ["<Control>o"])
+    application.SetAccels("win.close", ["<Control>w"])
+    application.SetAccels("win.refresh", ["<Control>r", "F5"])
+    application.SetAccels("win.commit", ["<Control>Return"])
+    application.SetAccels("app.settings", ["<Control>comma"])
+}

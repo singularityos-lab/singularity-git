@@ -1,0 +1,146 @@
+package gitwidget
+
+import sinty
+import sinty.collections as col
+import sit
+import sit.gio as gio
+import std.path
+import std.text
+import texts
+
+fn repositoryOption(folder String) sinty.SelectionItem {
+    sinty.SelectionItem {
+        Id = text.Copy(folder)
+        Label = gio.PathBasename(folder)
+        Subtitle = ""
+        Icon = .None
+    }
+}
+
+/// Lists the repositories opened last in Git, the newest first.
+fn recentRepositories() texts.List {
+    var folders = texts.NewList()
+    const recent = sit.RecentManagerGetDefault() else { return folders }
+    var items = recent.GetItems()
+    items.Sort(fn(first sit.RecentInfo, second sit.RecentInfo) i32 {
+        if first.GetModifiedUnix() > second.GetModifiedUnix() return -1
+        if first.GetModifiedUnix() < second.GetModifiedUnix() return 1
+        0
+    })
+    items.Each(fn(_ i32, info sit.RecentInfo) void capture(&folders) {
+        if folders.Len() >= 10 || info.GetMimeType() != "inode/directory" return
+        if !info.GetApplications().Contains("singularity-git") return
+        const folder = sinty.PathFromUri(info.GetUri())
+        if folder == "" || !sinty.FileExists(path.Join(folder, ".git")) || folders.Contains(folder) return
+        folders.Append(folder)
+    })
+    folders
+}
+
+@threadlocal
+var choices col.Map<String> = col.NewMap<String>()
+
+fn chosenFor(key String) String {
+    choices.With(fn(all col.Map<String>) String capture(key) {
+        var chosen = ""
+        discard all.Visit(key, fn(folder String) void capture(&chosen) { chosen = text.Copy(folder) })
+        chosen
+    })
+}
+
+fn choose(key String, folder String) void {
+    choices.Edit(fn(&all col.Map<String>) void capture(key, folder) { all.Set(key, text.Copy(folder)) })
+}
+
+/// Asks which repository a widget shows.
+fn configureInstance(instance String) void {
+    const registry = sinty.OverviewWidgetRegistryDefault()
+    const saved = savedFolder(registry.GetInstanceConfig(instance))
+    const dialog = sinty.NewAnchoredShellDialog(sit.ApplicationGetDefault(), true, true, true, true)
+    const key = sinty.WidgetKey(dialog.Window)
+    const box = sit.NewBox(.Vertical, 16)
+    box.SetSizeRequest(420, -1)
+    box.SetMarginTop(24)
+    box.SetMarginBottom(24)
+    box.SetMarginStart(24)
+    box.SetMarginEnd(24)
+
+    const recent = recentRepositories()
+    var options = col.NewVec<sinty.SelectionItem>()
+    if saved != "" && !recent.Contains(saved) { options.Push(repositoryOption(saved)) }
+    var index = 0
+    while index < recent.Len() {
+        options.Push(repositoryOption(recent.At(index)))
+        index += 1
+    }
+    const group = sinty.NewPreferencesGroup(tr("Repository"))
+    var row Option<sinty.SelectionRow> = .None
+    var first = text.Copy(saved)
+    if options.Len() > 0 {
+        if first == "" { first = recent.At(0) }
+        const selection = sinty.NewDetailedSelectionRow(tr("Show"), options, first)
+        const picked = text.Copy(key)
+        selection.OnSelected(fn(folder String) void capture($picked) { choose(picked, folder) })
+        group.AddRow(selection.Row)
+        row = .Some(selection)
+    }
+    choose(key, first)
+    group.AddRow(newFolderRow(dialog, key, row).Row)
+    box.Append(group)
+    box.Append(newButtons(dialog, key, instance))
+    dialog.ContentBox().Append(box)
+    discard dialog.Window.OnDestroy(fn() void capture($key) {
+        choices.Edit(fn(&all col.Map<String>) void capture(key) { discard all.Remove(key) })
+    })
+    dialog.Present()
+}
+
+fn newFolderRow(dialog sinty.ShellDialog, key String, row Option<sinty.SelectionRow>) sinty.ActionRow {
+    const other = sinty.NewActionRow(tr("Other Folder"), tr("Any folder under Git version control"))
+    const pick = sit.NewButtonWithLabel(tr("Choose…"))
+    pick.SetValign(.Center)
+    const window = dialog.Window
+    const chosen = text.Copy(key)
+    discard pick.OnClicked(fn() void capture(window, other, row, $chosen) {
+        const chooser = sit.NewFileDialog()
+        chooser.SetTitle(tr("Choose a Repository"))
+        const target = text.Copy(chosen)
+        chooser.SelectFolderAsync(.Some(window), .None, fn(
+            asked sit.FileDialog,
+            $result sit.FileDialogResult
+        ) void capture(other, row, $target) {
+            const found = asked.SelectFolderFinish($result) else { return }
+            const folder = if text.StartsWith(found, "file:") { sinty.PathFromUri(found) } else { text.Copy(found) }
+            if folder == "" return
+            choose(target, folder)
+            other.SetSubtitle(folder)
+            match row {
+                Some(selection): { selection.Row.SetSensitive(false) }
+                None: {}
+            }
+        })
+    })
+    other.AddSuffix(pick)
+    other
+}
+
+fn newButtons(dialog sinty.ShellDialog, key String, instance String) sit.Box {
+    const buttons = sit.NewBox(.Horizontal, 8)
+    buttons.SetHalign(.End)
+    const window = dialog.Window
+    const cancel = sit.NewButtonWithLabel(tr("Cancel"))
+    discard cancel.OnClicked(fn() void capture(window) { sinty.ShellDialogFrom(window).CloseDialog() })
+    buttons.Append(cancel)
+    const save = sit.NewButtonWithLabel(tr("Save"))
+    save.AddCssClass("suggested-action")
+    const chosen = text.Copy(key)
+    const name = text.Copy(instance)
+    discard save.OnClicked(fn() void capture(window, $chosen, $name) {
+        const folder = chosenFor(chosen)
+        const config = if folder != "" { .Some(sinty.VariantText(folder)) } else { .None }
+        discard sinty.OverviewWidgetRegistryDefault().SaveInstanceConfig(name, config)
+        sinty.ShellDialogFrom(window).CloseDialog()
+    })
+    buttons.Append(save)
+    buttons
+}
