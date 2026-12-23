@@ -12,5 +12,11 @@ fn localeDirectory() String {
 
 fn main(args [String]) i32 {
     i18n.SetLocale(domainName(), localeDirectory())
+    var options = sinty.NewAppOptions(domainName())
+    options.Add("open-repository", "", tr("Choose a repository to open"), "")
+    match options.Settle(args) {
+        Some(status): { return status }
+        None: {}
+    }
     sinty.RunApp<gitApp>(applicationId(), domainName(), tr("Git"), true, args, newGitApp)
 }
