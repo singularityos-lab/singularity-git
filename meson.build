@@ -152,3 +152,7 @@ configure_file(
   install: true,
   install_dir: get_option('datadir') / 'dbus-1' / 'services'
 )
+
+install_subdir('guide/C',
+  install_dir: get_option('datadir') / 'singularity' / 'help'
+)
