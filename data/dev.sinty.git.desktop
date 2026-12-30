@@ -1,6 +1,8 @@
 [Desktop Entry]
 Name=Git
 Comment=Branches, commits, diffs and conflicts
+Comment[es]=Ramas, commits, diferencias y conflictos
+Comment[it]=Branch, commit, differenze e conflitti
 Exec=singularity-git %f
 Icon=dev.sinty.git
 Terminal=false
@@ -14,4 +16,6 @@ Actions=open-repository;
 
 [Desktop Action open-repository]
 Name=Open Repository
+Name[es]=Abrir repositorio
+Name[it]=Apri repository
 Exec=singularity-git --open-repository

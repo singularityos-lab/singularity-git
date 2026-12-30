@@ -505,7 +505,7 @@ struct GitWindow {
         row.Append(expandingLabel(branch.Name, .Middle))
         if branch.Ahead > 0 || branch.Behind > 0 {
             const counts = [gio.PrintfD(i64.From(branch.Ahead)), gio.PrintfD(i64.From(branch.Behind))]
-            const track = sit.NewLabel(fill(tr(upMark() + "%d " + downMark() + "%d"), counts))
+            const track = sit.NewLabel(fill(upMark() + "%d " + downMark() + "%d", counts))
             track.AddCssClass("caption")
             track.AddCssClass("dim-label")
             row.Append(track)
@@ -515,8 +515,9 @@ struct GitWindow {
         const name = text.Copy(branch.Name)
         discard button.OnClicked(fn() void capture(window, $name) {
             const repo = window.CurrentRepo() else { return }
-            repo.Checkout(name, fn(result sinty.GitResult) void {
-                if !result.Ok { toast("Checkout failed: " + result.StderrText) }
+            repo.Checkout(name, fn(result sinty.GitResult) void capture(window) {
+                if !result.Ok { window.showError(tr("Can't Switch Branch"), failureText(result)) }
+                window.reloadRepo()
             })
         })
         button
@@ -617,7 +618,7 @@ struct GitWindow {
                 }
                 window.fileListBox.Append(window.newFileRow(file))
             })
-            if status.Total() == 0 { window.diff.ShowMessage("Working tree clean - nothing to commit.") }
+            if status.Total() == 0 { window.diff.ShowMessage(tr("Nothing to commit. Every change is already saved in the history.")) }
             done()
         })
     }
@@ -698,13 +699,13 @@ struct GitWindow {
         const repo = self.CurrentRepo() else { return }
         const message = gio.StrStrip(sit.TextBufferText(self.commitMessage.GetBuffer()))
         if message == "" {
-            toast("Enter a commit message.")
+            self.Shell.AddToast(sinty.NewToast(tr("Enter a commit message.")))
             return
         }
         const window = self.handle()
         repo.Commit(message, fn(result sinty.GitResult) void capture(window) {
             if !result.Ok {
-                toast("Commit failed: " + result.StderrText)
+                window.showError(tr("Can't Commit"), failureText(result))
                 return
             }
             window.commitMessage.GetBuffer().SetText("", -1)
@@ -715,9 +716,13 @@ struct GitWindow {
     fn runRepoOperation(self, name String) void {
         const repo = self.CurrentRepo() else { return }
         const window = self.handle()
-        const label = text.Copy(name)
-        const finish = fn(result sinty.GitResult) void capture(window, $label) {
-            toast(if result.Ok { label + " ok" } else { label + " failed: " + result.StderrText })
+        const kind = text.Copy(name)
+        const finish = fn(result sinty.GitResult) void capture(window, $kind) {
+            if result.Ok {
+                window.Shell.AddToast(sinty.NewToast(remoteDone(kind)))
+            } else {
+                window.showError(remoteFailed(kind), failureText(result))
+            }
             window.reloadRepo()
         }
         if name == "fetch" {
@@ -734,8 +739,8 @@ struct GitWindow {
     /// Asks for a folder and opens its repositories.
     fn ChooseRepository(self) void {
         const dialog = sit.NewFileDialog()
-        dialog.SetTitle("Open Repository")
-        dialog.SetAcceptLabel("Open")
+        dialog.SetTitle(tr("Open Repository"))
+        dialog.SetAcceptLabel(tr("Open"))
         const window = self.handle()
         dialog.SelectFolderAsync(.Some(self.Shell.Window), .None, fn(
             asked sit.FileDialog,
@@ -745,7 +750,7 @@ struct GitWindow {
             var folder = text.Copy(chosen)
             if text.StartsWith(chosen, "file:") { folder = sinty.PathFromUri(chosen) }
             if folder == "" {
-                toast("Couldn't resolve the selected folder path.")
+                window.showError(tr("Can't Open Repository"), tr("Couldn't resolve the selected folder path."))
                 return
             }
             window.OpenRepoAt(folder, fn() void {})
@@ -759,7 +764,7 @@ struct GitWindow {
         self.change(fn(&state gitWindowState) void capture(&files) { files = copyFileRefs(state.files) })
         if files.Len() == 0 return
         const commit = if self.showsCommit() { self.selectedCommit() } else { "" }
-        const title = if commit != "" { "Commit " + shortHash(commit) } else { "Working Changes" }
+        const title = if commit != "" { fill(tr("Commit %s"), [gio.PrintfS(shortHash(commit))]) } else { tr("Working Changes") }
         newDiffWindow(self.host, repo, commit, title, files).Shell.Present()
     }
 
@@ -849,13 +854,31 @@ fn upMark() String { gio.UnicharToUtf8(8593) }
 /// Returns the arrow shown before the commits to pull.
 fn downMark() String { gio.UnicharToUtf8(8595) }
 
-fn toast(message String) void { sit.Warning(domainName(), "git: " + message) }
+/// Says what git answered, or that it could not run.
+fn failureText(result sinty.GitResult) String {
+    const detail = gio.StrStrip(result.StderrText)
+    if detail != "" return detail
+    if result.ExitCode < 0 return tr("Could not run git. Check that it is installed.")
+    gio.StrStrip(result.StdoutText)
+}
+
+fn remoteDone(kind String) String {
+    if kind == "fetch" return tr("Fetched")
+    if kind == "pull" return tr("Pulled")
+    tr("Pushed")
+}
+
+fn remoteFailed(kind String) String {
+    if kind == "fetch" return tr("Can't Fetch")
+    if kind == "pull" return tr("Can't Pull")
+    tr("Can't Push")
+}
 
 fn openFailure(result sinty.GitResult) String {
     const detail = gio.StrStrip(result.StderrText)
     if detail != "" return detail
-    if result.ExitCode < 0 return "Could not run git (is it installed and on PATH?)"
-    "No Git repositories found here."
+    if result.ExitCode < 0 return tr("Could not run git. Check that it is installed.")
+    tr("No Git repositories found here.")
 }
 
 fn shortHash(hash String) String {
@@ -1195,8 +1218,8 @@ fn newGitWindow(host sinty.AppHost) GitWindow {
     )
     welcome.AddAction(
         "folder-open",
-        "Open Repository",
-        "Pick a folder under Git version control\nto inspect its history and changes.",
+        tr("Open Repository"),
+        tr("Pick a folder under Git version control\nto inspect its history and changes."),
         fn() void capture(window) { window.ChooseRepository() }
     )
     discard stack.AddNamed(welcome.Root, "welcome")

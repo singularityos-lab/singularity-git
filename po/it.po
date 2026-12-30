@@ -1,0 +1,240 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: singularity-git\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#, c-format
+msgid "%d to push, %d to pull"
+msgstr "%d da inviare, %d da ricevere"
+
+#, c-format
+msgid "%s · %s · %s"
+msgstr "%s · %s · %s"
+
+msgid "Any folder under Git version control"
+msgstr "Qualsiasi cartella sotto controllo di versione Git"
+
+msgid "BRANCHES"
+msgstr "BRANCH"
+
+msgid "Branch Failed"
+msgstr "Branch non creato"
+
+msgid "Branches, commits, diffs and conflicts across repositories."
+msgstr "Branch, commit, differenze e conflitti di più repository."
+
+msgid "Can't Commit"
+msgstr "Impossibile fare il commit"
+
+msgid "Can't Fetch"
+msgstr "Impossibile fare il fetch"
+
+msgid "Can't Open Repository"
+msgstr "Impossibile aprire il repository"
+
+msgid "Can't Pull"
+msgstr "Impossibile fare il pull"
+
+msgid "Can't Push"
+msgstr "Impossibile fare il push"
+
+msgid "Can't Switch Branch"
+msgstr "Impossibile cambiare branch"
+
+msgid "Cancel"
+msgstr "Annulla"
+
+msgid "Choose a Repository"
+msgstr "Scegli un repository"
+
+msgid "Choose a repository"
+msgstr "Scegli un repository"
+
+msgid "Choose a repository to open"
+msgstr "Scegli un repository da aprire"
+
+msgid "Choose…"
+msgstr "Scegli…"
+
+msgid "Close"
+msgstr "Chiudi"
+
+msgid "Close Repository"
+msgstr "Chiudi repository"
+
+msgid "Close Window"
+msgstr "Chiudi finestra"
+
+msgid "Close repository"
+msgstr "Chiudi repository"
+
+msgid "Commit"
+msgstr "Commit"
+
+#, c-format
+msgid "Commit %s"
+msgstr "Commit %s"
+
+msgid "Could not run git. Check that it is installed."
+msgstr "Impossibile avviare git. Controlla che sia installato."
+
+msgid "Couldn't resolve the selected folder path."
+msgstr "Impossibile trovare il percorso della cartella scelta."
+
+msgid "Create & Checkout"
+msgstr "Crea e passa al branch"
+
+msgid "Detached HEAD"
+msgstr "HEAD staccato"
+
+msgid "Discard changes"
+msgstr "Scarta le modifiche"
+
+msgid "Edit"
+msgstr "Modifica"
+
+msgid "Edit in editor"
+msgstr "Modifica nell'editor"
+
+msgid "Enter a commit message."
+msgstr "Scrivi un messaggio di commit."
+
+msgid "Fetch"
+msgstr "Fetch"
+
+msgid "Fetched"
+msgstr "Fetch completato"
+
+msgid "File"
+msgstr "File"
+
+msgid "Git"
+msgstr "Git"
+
+msgid "Git - "
+msgstr "Git - "
+
+msgid "Mark resolved (stage)"
+msgstr "Segna come risolto (prepara)"
+
+msgid "Merge conflicts - resolve files, then stage them."
+msgstr "Conflitti di merge: risolvi i file, poi preparali."
+
+msgid "New Branch"
+msgstr "Nuovo branch"
+
+msgid "New Branch…"
+msgstr "Nuovo branch…"
+
+msgid "No Git repositories found here."
+msgstr "Nessun repository Git trovato qui."
+
+msgid "No changes."
+msgstr "Nessuna modifica."
+
+msgid "No uncommitted changes"
+msgstr "Nessuna modifica in sospeso"
+
+msgid "No upstream branch"
+msgstr "Nessun branch remoto collegato"
+
+msgid "Not a Git repository"
+msgstr "Non è un repository Git"
+
+msgid "Nothing to commit. Every change is already saved in the history."
+msgstr "Nulla di cui fare il commit. Ogni modifica è già nella cronologia."
+
+msgid "Open"
+msgstr "Apri"
+
+msgid "Open Diff in New Window"
+msgstr "Apri le differenze in una nuova finestra"
+
+msgid "Open Repository"
+msgstr "Apri repository"
+
+msgid "Open Repository…"
+msgstr "Apri repository…"
+
+msgid "Open diff in a separate window"
+msgstr "Apri le differenze in una finestra separata"
+
+msgid "Open in editor"
+msgstr "Apri nell'editor"
+
+msgid "Other Folder"
+msgstr "Altra cartella"
+
+msgid "Pick a folder under Git version control\nto inspect its history and changes."
+msgstr "Scegli una cartella sotto controllo di versione Git\nper vederne cronologia e modifiche."
+
+msgid "Pull"
+msgstr "Pull"
+
+msgid "Pull (fast-forward)"
+msgstr "Pull (solo fast-forward)"
+
+msgid "Pulled"
+msgstr "Pull completato"
+
+msgid "Push"
+msgstr "Push"
+
+msgid "Pushed"
+msgstr "Push completato"
+
+msgid "Quit"
+msgstr "Esci"
+
+msgid "REPOSITORIES"
+msgstr "REPOSITORY"
+
+msgid "Refresh"
+msgstr "Aggiorna"
+
+msgid "Repository"
+msgstr "Repository"
+
+msgid "Repository Status"
+msgstr "Stato del repository"
+
+msgid "Restore (discard changes)"
+msgstr "Ripristina (scarta le modifiche)"
+
+msgid "Save"
+msgstr "Salva"
+
+msgid "Settings"
+msgstr "Impostazioni"
+
+msgid "Show"
+msgstr "Mostra"
+
+msgid "Stage"
+msgstr "Fase"
+
+msgid "Stage All"
+msgstr "Prepara tutto"
+
+msgid "Unstage"
+msgstr "Togli dalla preparazione"
+
+#, c-format
+msgid "Up to date with %s"
+msgstr "Aggiornato con %s"
+
+msgid "View"
+msgstr "Visualizza"
+
+msgid "Working Changes"
+msgstr "Modifiche in corso"
+
+msgid "Write a commit message…"
+msgstr "Scrivi un messaggio di commit…"
+
+msgid "branch name"
+msgstr "nome del branch"

@@ -167,7 +167,7 @@ struct DiffWindow {
         self.change(fn(&state diffWindowState) void capture(rows) { state.rows = col.CloneInts(rows) })
         match first {
             Some(row): { self.fileList.SelectRow(row) }
-            None: { self.diff.ShowMessage("No changes.") }
+            None: { self.diff.ShowMessage(tr("No changes.")) }
         }
     }
 

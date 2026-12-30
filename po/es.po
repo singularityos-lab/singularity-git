@@ -1,0 +1,240 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: singularity-git\n"
+"Language: es\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#, c-format
+msgid "%d to push, %d to pull"
+msgstr "%d por enviar, %d por recibir"
+
+#, c-format
+msgid "%s · %s · %s"
+msgstr "%s · %s · %s"
+
+msgid "Any folder under Git version control"
+msgstr "Cualquier carpeta con control de versiones Git"
+
+msgid "BRANCHES"
+msgstr "RAMAS"
+
+msgid "Branch Failed"
+msgstr "No se creó la rama"
+
+msgid "Branches, commits, diffs and conflicts across repositories."
+msgstr "Ramas, commits, diferencias y conflictos de varios repositorios."
+
+msgid "Can't Commit"
+msgstr "No se puede hacer el commit"
+
+msgid "Can't Fetch"
+msgstr "No se puede hacer fetch"
+
+msgid "Can't Open Repository"
+msgstr "No se puede abrir el repositorio"
+
+msgid "Can't Pull"
+msgstr "No se puede hacer pull"
+
+msgid "Can't Push"
+msgstr "No se puede hacer push"
+
+msgid "Can't Switch Branch"
+msgstr "No se puede cambiar de rama"
+
+msgid "Cancel"
+msgstr "Cancelar"
+
+msgid "Choose a Repository"
+msgstr "Elegir un repositorio"
+
+msgid "Choose a repository"
+msgstr "Elige un repositorio"
+
+msgid "Choose a repository to open"
+msgstr "Elige un repositorio para abrir"
+
+msgid "Choose…"
+msgstr "Elegir…"
+
+msgid "Close"
+msgstr "Cerrar"
+
+msgid "Close Repository"
+msgstr "Cerrar repositorio"
+
+msgid "Close Window"
+msgstr "Cerrar ventana"
+
+msgid "Close repository"
+msgstr "Cerrar repositorio"
+
+msgid "Commit"
+msgstr "Commit"
+
+#, c-format
+msgid "Commit %s"
+msgstr "Commit %s"
+
+msgid "Could not run git. Check that it is installed."
+msgstr "No se pudo ejecutar git. Comprueba que esté instalado."
+
+msgid "Couldn't resolve the selected folder path."
+msgstr "No se pudo encontrar la ruta de la carpeta elegida."
+
+msgid "Create & Checkout"
+msgstr "Crear y cambiar a la rama"
+
+msgid "Detached HEAD"
+msgstr "HEAD separado"
+
+msgid "Discard changes"
+msgstr "Descartar los cambios"
+
+msgid "Edit"
+msgstr "Editar"
+
+msgid "Edit in editor"
+msgstr "Editar en el editor"
+
+msgid "Enter a commit message."
+msgstr "Escribe un mensaje de commit."
+
+msgid "Fetch"
+msgstr "Fetch"
+
+msgid "Fetched"
+msgstr "Fetch completado"
+
+msgid "File"
+msgstr "Archivo"
+
+msgid "Git"
+msgstr "Git"
+
+msgid "Git - "
+msgstr "Git - "
+
+msgid "Mark resolved (stage)"
+msgstr "Marcar como resuelto (preparar)"
+
+msgid "Merge conflicts - resolve files, then stage them."
+msgstr "Conflictos de fusión: resuelve los archivos y luego prepáralos."
+
+msgid "New Branch"
+msgstr "Rama nueva"
+
+msgid "New Branch…"
+msgstr "Rama nueva…"
+
+msgid "No Git repositories found here."
+msgstr "No se encontró ningún repositorio Git aquí."
+
+msgid "No changes."
+msgstr "Sin cambios."
+
+msgid "No uncommitted changes"
+msgstr "Sin cambios pendientes"
+
+msgid "No upstream branch"
+msgstr "Sin rama remota asociada"
+
+msgid "Not a Git repository"
+msgstr "No es un repositorio Git"
+
+msgid "Nothing to commit. Every change is already saved in the history."
+msgstr "Nada que confirmar. Todos los cambios ya están en el historial."
+
+msgid "Open"
+msgstr "Abrir"
+
+msgid "Open Diff in New Window"
+msgstr "Abrir las diferencias en una ventana nueva"
+
+msgid "Open Repository"
+msgstr "Abrir repositorio"
+
+msgid "Open Repository…"
+msgstr "Abrir repositorio…"
+
+msgid "Open diff in a separate window"
+msgstr "Abrir las diferencias en otra ventana"
+
+msgid "Open in editor"
+msgstr "Abrir en el editor"
+
+msgid "Other Folder"
+msgstr "Otra carpeta"
+
+msgid "Pick a folder under Git version control\nto inspect its history and changes."
+msgstr "Elige una carpeta con control de versiones Git\npara ver su historial y sus cambios."
+
+msgid "Pull"
+msgstr "Pull"
+
+msgid "Pull (fast-forward)"
+msgstr "Pull (solo fast-forward)"
+
+msgid "Pulled"
+msgstr "Pull completado"
+
+msgid "Push"
+msgstr "Push"
+
+msgid "Pushed"
+msgstr "Push completado"
+
+msgid "Quit"
+msgstr "Salir"
+
+msgid "REPOSITORIES"
+msgstr "REPOSITORIOS"
+
+msgid "Refresh"
+msgstr "Actualizar"
+
+msgid "Repository"
+msgstr "Repositorio"
+
+msgid "Repository Status"
+msgstr "Estado del repositorio"
+
+msgid "Restore (discard changes)"
+msgstr "Restaurar (descartar los cambios)"
+
+msgid "Save"
+msgstr "Guardar"
+
+msgid "Settings"
+msgstr "Ajustes"
+
+msgid "Show"
+msgstr "Mostrar"
+
+msgid "Stage"
+msgstr "Etapa"
+
+msgid "Stage All"
+msgstr "Preparar todo"
+
+msgid "Unstage"
+msgstr "Quitar de la preparación"
+
+#, c-format
+msgid "Up to date with %s"
+msgstr "Al día con %s"
+
+msgid "View"
+msgstr "Ver"
+
+msgid "Working Changes"
+msgstr "Cambios en curso"
+
+msgid "Write a commit message…"
+msgstr "Escribe un mensaje de commit…"
+
+msgid "branch name"
+msgstr "nombre de la rama"
