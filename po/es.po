@@ -215,7 +215,7 @@ msgid "Show"
 msgstr "Mostrar"
 
 msgid "Stage"
-msgstr "Etapa"
+msgstr "Preparar"
 
 msgid "Stage All"
 msgstr "Preparar todo"
